@@ -26,14 +26,18 @@ mkdir -p "$DEST"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "缺少命令：$1（apt install $2）" >&2; exit 1; }; }
 need curl curl
-need unzip unzip
 
 if [ -z "$TAG" ]; then
-  echo "→ 查询 llama.cpp 最新发布版本…"
-  TAG="$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
-        | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name":\s*"([^"]+)".*/\1/')" || true
+  echo "→ 查询 llama.cpp 最新带二进制的版本…"
+  # 不能读 /releases/latest：那个接口返回的是语义化版本（v1.1.x），
+  # 里面只挂一个 nightly-tag.txt，根本没有编译产物。
+  # 真正的预编译包在 bNNNN 这种 nightly release 上，所以往下翻列表，
+  # 取第一个 b 开头的 tag（列表按发布时间倒序）。
+  TAG="$(curl -fsSL "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=20" \
+        | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"b[0-9]+"' \
+        | head -1 | sed -E 's/.*"(b[0-9]+)".*/\1/')" || true
   if [ -z "$TAG" ]; then
-    echo "✗ 查不到最新版本（GitHub API 被限流或断网）。请显式指定，例如：" >&2
+    echo "✗ 查不到带二进制的版本（GitHub API 被限流或断网）。请显式指定，例如：" >&2
     echo "   $0 b7123 vulkan" >&2
     exit 1
   fi
@@ -41,13 +45,15 @@ fi
 echo "   版本：$TAG"
 
 # 选包：auto 优先 Vulkan（独显加速），没有就退 CPU 版
+# 注意扩展名是 .tar.gz，不是 .zip（旧版本曾用 zip，现已统一为 tar.gz）
+EXT="tar.gz"
 pick_asset() {
   if [ "$VARIANT" = "cpu" ]; then
-    echo "llama-${TAG}-bin-ubuntu-x64.zip"
+    echo "llama-${TAG}-bin-ubuntu-x64.${EXT}"
   elif [ "$VARIANT" = "vulkan" ]; then
-    echo "llama-${TAG}-bin-ubuntu-vulkan-x64.zip"
+    echo "llama-${TAG}-bin-ubuntu-vulkan-x64.${EXT}"
   else
-    echo "llama-${TAG}-bin-ubuntu-vulkan-x64.zip"
+    echo "llama-${TAG}-bin-ubuntu-vulkan-x64.${EXT}"
   fi
 }
 
@@ -57,12 +63,12 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 echo "→ 下载 $ASSET"
-if ! curl -fL --retry 3 --connect-timeout 15 -o "$TMP/pack.zip" "$URL"; then
+if ! curl -fL --retry 3 --connect-timeout 15 -o "$TMP/pack.tgz" "$URL"; then
   if [ "$VARIANT" = "auto" ]; then
     echo "   Vulkan 包下载失败，退回 CPU 版"
-    ASSET="llama-${TAG}-bin-ubuntu-x64.zip"
+    ASSET="llama-${TAG}-bin-ubuntu-x64.${EXT}"
     URL="https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/${ASSET}"
-    curl -fL --retry 3 --connect-timeout 15 -o "$TMP/pack.zip" "$URL"
+    curl -fL --retry 3 --connect-timeout 15 -o "$TMP/pack.tgz" "$URL"
   else
     echo "✗ 下载失败：$URL" >&2
     exit 1
@@ -70,7 +76,8 @@ if ! curl -fL --retry 3 --connect-timeout 15 -o "$TMP/pack.zip" "$URL"; then
 fi
 
 echo "→ 解包"
-unzip -q -o "$TMP/pack.zip" -d "$TMP/x"
+mkdir -p "$TMP/x"
+tar -xzf "$TMP/pack.tgz" -C "$TMP/x"
 
 # 压缩包里可能是一层 build/bin 目录，也可能直接平铺，两种都兼容
 BIN="$(find "$TMP/x" -type f -name 'llama-server' | head -1)"

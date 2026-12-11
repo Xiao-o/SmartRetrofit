@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+build_linux/
+dist_linux/
+dist/
+# 权重不进仓库（2.9 GB），构建时单独拷或由向导下载
+models/vlm/*.gguf
+models/vlm/bin/
+models/vlm/*.gguf.*
+data/
+*.tar.gz

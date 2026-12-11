@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=老旧监控智能化改造平台
+Name[en]=SmartRetrofit
+Comment=老旧监控智能化改造：目标识别、报警推送、AI 值班员
+Comment[en]=Legacy CCTV retrofit: detection, alarm push, on-device VLM
+Exec=/opt/SmartRetrofit/SmartRetrofit.sh
+TryExec=/opt/SmartRetrofit/SmartRetrofit
+Icon=/opt/SmartRetrofit/_internal/app/resources/app.png
+Terminal=false
+Categories=Utility;Video;Security;
+StartupWMClass=SmartRetrofit
+StartupNotify=true

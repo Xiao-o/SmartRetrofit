@@ -1,0 +1,15 @@
+# Ubuntu 64 位运行时依赖
+#   python3 -m pip install -r requirements-linux.txt
+#
+# 与 Windows 版的差别：不装 onnxruntime-directml（那是 Windows 专用）。
+# 有 NVIDIA 显卡、想开 CUDA 加速就把下面注释的 onnxruntime-gpu 换成主包：
+#   有 GPU：  pip install onnxruntime-gpu==1.24.4    然后删掉 onnxruntime
+#   无 GPU：  pip install onnxruntime==1.24.4
+PySide6==6.11.0
+opencv-python==5.0.0.93
+numpy==2.4.6
+onnxruntime==1.24.4
+requests==2.34.2
+psutil==7.2.2
+paho-mqtt==2.2.0
+pyinstaller==6.22.2

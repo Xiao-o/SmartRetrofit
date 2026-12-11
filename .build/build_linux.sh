@@ -99,7 +99,7 @@ fi
 # VLM 权重体积 3.5 GB，不进 tar，现场由向导下载或人工拷贝
 mkdir -p "$OUT/models/vlm"
 
-for f in 使用手册.md 启动说明.txt 模型说明.md 监控告警客户端.apk; do
+for f in 使用手册.md 启动说明.txt 模型说明.md 监控告警客户端.apk SmartRetrofit_Ubuntu部署手册.md; do
   [ -f "$f" ] && cp -f "$f" "$OUT/" || true
 done
 [ -f ".build/linux/开放防火墙端口.sh" ] && cp -f ".build/linux/开放防火墙端口.sh" "$OUT/" && chmod 755 "$OUT/开放防火墙端口.sh"

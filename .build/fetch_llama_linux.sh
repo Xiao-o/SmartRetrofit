@@ -88,14 +88,23 @@ fi
 SRC_DIR="$(dirname "$BIN")"
 
 # 只搬 llama-server 与它自己的 .so，不碰 Windows 时代的 dll/exe
-find "$SRC_DIR" -maxdepth 1 -type f \( -name 'llama-server' -o -name 'lib*.so*' \) \
-  -exec cp -f {} "$DEST/" \;
+# 用 cp -a：上游 tar 包里 libllama.so.1 是指向 libllama.so.1.1.1 的软链，
+# 若只按 -type f 匹配，真文件会被拷走而软链丢失，llama-server 一启动就
+# 报 "error while loading shared libraries: libllama.so.1"。
+find "$SRC_DIR" -maxdepth 1 \( -name 'llama-server' -o -name 'lib*.so*' \) \
+  -exec cp -af {} "$DEST/" \;
 chmod 755 "$DEST/llama-server" 2>/dev/null || true
+
+# 软链完整性自检：必须能顺着 .so.1 找到真文件
+for l in "$DEST"/lib*.so.*; do
+  [ -L "$l" ] || continue
+  [ -e "$l" ] || { echo "✗ 软链断了：$l → $(readlink "$l")" >&2; exit 1; }
+done
 
 # 依赖检查：缺什么直接说清 apt 包名，别等到现场黑屏
 echo "→ 检查运行依赖"
 MISSING=0
-for so in $(ldd "$DEST/llama-server" 2>/dev/null | awk '/not found/{print $1}'); do
+for so in $(LD_LIBRARY_PATH="$DEST" ldd "$DEST/llama-server" 2>/dev/null | awk '/not found/{print $1}'); do
   MISSING=1
   case "$so" in
     libgomp*)   echo "   缺 $so → sudo apt install libgomp1" ;;

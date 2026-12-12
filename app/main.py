@@ -20,9 +20,9 @@ from app.core.envcheck import run_checks, write_log
 from app.core.singleinstance import SingleInstance
 from app.core.store import Store
 from app.sysenv import IS_WIN, ui_font_family, ui_font_size
+from app.ui import theme
 from app.ui.dlg_startup_check import StartupCheckDialog
 from app.ui.main_window import MainWindow
-from app.ui.theme import QSS
 
 
 def _set_app_id() -> None:
@@ -215,7 +215,6 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VER)
     app.setStyle("Fusion")
-    app.setStyleSheet(QSS)
     f = QFont(ui_font_family(), ui_font_size())
     app.setFont(f)
     apply_icon(app)
@@ -237,6 +236,10 @@ def main() -> int:
     sys.excepthook = hook
 
     cfg = load_config()
+    # 主题要在任何窗口出现前定下来：向导对话框、启动体检都继承这份 QSS
+    _ui = cfg.get("ui") or {}
+    theme.apply(_ui.get("theme", "dark"), _ui.get("accent", "blue"))
+    app.setStyleSheet(theme.qss())
     store = Store()
     bootstrap(store)
     # 单文件版：把 llama.cpp 运行时从解包目录搬到数据目录，之后就不依赖临时目录

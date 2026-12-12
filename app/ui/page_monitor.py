@@ -45,6 +45,7 @@ class MonitorPage(QWidget):
         # 放在界面线程里会把视频墙卡住），这里只读缓存结果
         self._fw_txt = ""
         self._fw_started = False
+        self._fw_stop = False          # 换主题会重建页面，旧页要先让后台线程退出
         self._build()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
@@ -208,7 +209,7 @@ class MonitorPage(QWidget):
                 ph.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
                 ph.setMinimumSize(mw, mh)
                 ph.setStyleSheet(
-                    f"background:#080b11; border:1px dashed {C['border']}; border-radius:10px;")
+                    f"background:{C['video_bg']}; border:1px dashed {C['border']}; border-radius:10px;")
                 lab = QLabel("空闲通道", ph)
                 lab.setAlignment(Qt.AlignCenter)
                 lab.setStyleSheet(
@@ -445,9 +446,13 @@ class MonitorPage(QWidget):
             threading.Thread(target=self._fw_loop, daemon=True).start()
         return self._fw_txt
 
+    def stop_loops(self) -> None:
+        """页面被销毁前调用：让防火墙探测线程退出，避免重建后线程叠加。"""
+        self._fw_stop = True
+
     def _fw_loop(self) -> None:
         import time
-        while True:
+        while not self._fw_stop:
             txt = ""
             try:
                 from ..core.envcheck import firewall_ready

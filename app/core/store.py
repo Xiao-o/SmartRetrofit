@@ -79,8 +79,19 @@ CREATE TABLE IF NOT EXISTS events(
   alarm TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+-- 通行台账：每分钟每个点位每个类别有多少个"去重后的目标"。
+-- 事件表只记"报警过的事"，回答"过去几个人、几辆车"必须靠这张表。
+CREATE TABLE IF NOT EXISTS traffic(
+  ts INTEGER NOT NULL,
+  dev INTEGER DEFAULT 0,
+  dev_name TEXT DEFAULT '',
+  cls TEXT NOT NULL,
+  n INTEGER DEFAULT 0,
+  PRIMARY KEY(ts, dev, cls)
+);
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_events_sev ON events(severity);
+CREATE INDEX IF NOT EXISTS idx_traffic_ts ON traffic(ts DESC);
 """
 
 
@@ -334,7 +345,43 @@ class Store:
                 except Exception:
                     pass
         self.x("DELETE FROM events WHERE ts<?", (limit,))
+        # 台账跟着一起清，防止库无限长；保留天数至少 30 天，方便回顾月度通行量
+        self.x("DELETE FROM traffic WHERE ts<?", (time.time() - max(keep_days, 30) * 86400,))
         return len(rows)
+
+    # ---------- 通行台账 ----------
+    def bump_traffic(self, bucket: int, dev: int, dev_name: str, cls: str,
+                     n: int = 1) -> None:
+        """往某个分钟桶里累加计数（同一目标只会在出现时记一次）。"""
+        self.x("INSERT INTO traffic(ts,dev,dev_name,cls,n) VALUES(?,?,?,?,?) "
+               "ON CONFLICT(ts,dev,cls) DO UPDATE SET n=n+excluded.n, "
+               "dev_name=excluded.dev_name",
+               (int(bucket), int(dev), dev_name or "", str(cls), int(n)))
+
+    def traffic(self, t0: float, t1: float, dev: int = 0) -> List[Dict[str, Any]]:
+        """统计 [t0, t1) 内每类别、每点位的通行数。"""
+        sql = ("SELECT dev, dev_name, cls, SUM(n) n FROM traffic "
+               "WHERE ts>=? AND ts<?")
+        args: list = [int(t0), int(t1)]
+        if dev:
+            sql += " AND dev=?"
+            args.append(int(dev))
+        sql += " GROUP BY dev, cls ORDER BY n DESC"
+        return [dict(r) for r in self.q(sql, tuple(args))]
+
+    def traffic_total(self, t0: float, t1: float, dev: int = 0) -> Dict[str, int]:
+        sql = "SELECT cls, SUM(n) n FROM traffic WHERE ts>=? AND ts<?"
+        args: list = [int(t0), int(t1)]
+        if dev:
+            sql += " AND dev=?"
+            args.append(int(dev))
+        sql += " GROUP BY cls"
+        return {r["cls"]: int(r["n"] or 0) for r in self.q(sql, tuple(args))}
+
+    def traffic_since(self, t0: float) -> float:
+        """台账里最早一条记录的时间（用来判断"这个时段到底有没有计数数据"）。"""
+        r = self.q("SELECT MIN(ts) m FROM traffic WHERE ts>=?", (int(t0),))
+        return float(r[0]["m"]) if r and r[0]["m"] else 0.0
 
     # ---------- 设置 ----------
     def get(self, key: str, default: Any = None) -> Any:

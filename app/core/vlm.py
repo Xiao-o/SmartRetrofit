@@ -732,6 +732,54 @@ class VlmBrain:
                     "ms": int((time.time() - t0) * 1000)}
 
 
+    # -- 纯文本问答 -----------------------------------------------------
+    def chat_text(self, system: str, user: str, max_tokens: int = 240,
+                  timeout: float = 90.0, temperature: float = 0.2) -> dict:
+        """不带图片的对话：同一个 llama-server 直接问，不额外占显存。
+
+        Qwen3-VL 的多模态投影只在带图时才会用到，纯文本请求走的是同一套
+        权重与 KV 缓存，所以"问答助手"无需再加载第二个模型。
+        """
+        t0 = time.time()
+        if self.server.state != "ready":
+            return {"ok": False, "err": "AI 大脑未就绪", "text": "", "ms": 0}
+        msgs = []
+        if system:
+            msgs.append({"role": "system", "content": system})
+        msgs.append({"role": "user", "content": user})
+        body = {
+            "messages": msgs,
+            "temperature": float(temperature),
+            "top_p": 0.9,
+            "max_tokens": int(max_tokens),
+            "stream": False,
+            "cache_prompt": False,
+        }
+        req = urllib.request.Request(
+            self.server.base + "/v1/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8", "ignore"))
+            text = ""
+            try:
+                text = data["choices"][0]["message"]["content"] or ""
+            except Exception:
+                text = ""
+            # 有些模型会把推理过程包在  thinking 里，界面上不要露出来
+            text = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", text,
+                          flags=re.S | re.I).strip()
+            return {"ok": bool(text), "text": text,
+                    "ms": int((time.time() - t0) * 1000),
+                    "err": "" if text else "模型没有返回内容"}
+        except Exception as e:
+            return {"ok": False, "err": str(e), "text": "",
+                    "ms": int((time.time() - t0) * 1000)}
+
+
 # ------------------------------------------------------------------ 解析
 
 _RE_JSON = re.compile(r"\{[^{}]*\}", re.S)

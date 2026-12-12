@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ..config import CLASS_ZH, COCO_NAMES, ROLES, SEVERITY
 from .theme import C
+from .theme import C, sev_color
 from .tablex import TableX
 from .widgets import bgr_to_qimage
 
@@ -409,7 +410,7 @@ class RulesPage(QWidget):
             it1 = QTableWidgetItem(r["name"])
             self.tbl.setItem(row, 1, it1)
             it2 = QTableWidgetItem(SEVERITY.get(sev, ("", ""))[0])
-            it2.setForeground(QColor(SEVERITY.get(sev, ("", "#fff"))[1]))
+            it2.setForeground(QColor(sev_color(SEVERITY.get(sev, ("", "#fff"))[1])))
             self.tbl.setItem(row, 2, it2)
             cl = "、".join(CLASS_ZH.get(c, c) for c in r.get("classes") or [])
             self.tbl.setItem(row, 3, QTableWidgetItem(cl))

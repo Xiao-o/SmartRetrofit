@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ..config import DATA_DIR, SEVERITY
 from .theme import C
+from .theme import C, sev_color
 from .evdesc import short_desc
 from .tablex import TableX
 
@@ -39,7 +40,7 @@ class LogDetail(QDialog):
         lay.setContentsMargins(16, 14, 16, 12)
         lay.setSpacing(9)
         sev = ev.get("severity", "info")
-        color = SEVERITY.get(sev, ("", "#fff"))[1]
+        color = sev_color(SEVERITY.get(sev, ("", "#fff"))[1])
         hd = QLabel(f"<span style='color:{color};font-size:17px;font-weight:800'>"
                     f"【{SEVERITY.get(sev, ('', ''))[0]}】</span> "
                     f"<span style='font-size:15px;font-weight:700'>{ev.get('device_name', '')}</span>"
@@ -49,7 +50,7 @@ class LogDetail(QDialog):
         img = QLabel()
         img.setMinimumHeight(260)
         img.setAlignment(Qt.AlignCenter)
-        img.setStyleSheet("background:#05070b;border:1px solid #232d3d;border-radius:8px;")
+        img.setStyleSheet(f"background:{C['video_bg']};border:1px solid {C['border']};border-radius:8px;")
         snap = ev.get("snapshot") or ""
         if snap and Path(snap).exists():
             pm = QPixmap(snap)
@@ -237,7 +238,7 @@ class TriggerLogPage(QWidget):
             self.tbl.setItem(row, 0, it0)
             sev = ev.get("severity", "info")
             it1 = QTableWidgetItem(SEVERITY.get(sev, ("", ""))[0])
-            it1.setForeground(QColor(SEVERITY.get(sev, ("", "#fff"))[1]))
+            it1.setForeground(QColor(sev_color(SEVERITY.get(sev, ("", "#fff"))[1])))
             self.tbl.setItem(row, 1, it1)
             self.tbl.setItem(row, 2, QTableWidgetItem(ev.get("device_name", "")))
             self.tbl.setItem(row, 3, QTableWidgetItem(ev.get("rule_name", "")))

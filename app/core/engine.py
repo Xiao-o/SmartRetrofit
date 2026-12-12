@@ -13,7 +13,9 @@ import psutil
 
 from ..config import SNAP_DIR, SEVERITY, plate_model_dir, resolve_model
 from .alarm import AlarmManager
+from .ask import AskBrain
 from .capture import DeviceStream
+from .counting import TrackCounter
 from .detector import Detection, Detector, DetectorPool
 from .mqtt_bus import MqttBus
 from .plate import PlateOCR, plate_color
@@ -79,6 +81,9 @@ class Engine:
         self._plate_log: Dict[int, tuple] = {}
         self._over_at: Dict[int, float] = {}
         self._last_infer_frame: Dict[int, tuple] = {}
+        # 通行计数（人去重后落 traffic 表）+ 问答助手（统计 + 大模型润色）
+        self.counter = TrackCounter()
+        self.asker = AskBrain(self)
         # AI 值班员（离线 VLM）：懒加载，权重没装就不占任何资源
         self.ai = None
         self.vlm_server = None
@@ -426,6 +431,18 @@ class Engine:
                 # 画面照常画出所有识别到的目标，是否"能触发报警"由本通道的类别白名单决定
                 st.set_dets(dets)
                 dev = self._dev(did)
+                # 通行计数：同一个目标只记一次，按分钟桶落库。
+                # 这是"过去几个人、几辆车"的唯一可靠来源——事件表只有报警，不含全部通行。
+                try:
+                    if dev and (self.cfg.get("ask") or {}).get("count", True):
+                        add = self.counter.update(did, dets, now)
+                        if add:
+                            bucket = int(now // 60 * 60)
+                            for cls, n in add.items():
+                                self.store.bump_traffic(bucket, did,
+                                                        dev.get("name") or "", cls, n)
+                except Exception as e:
+                    self._log(f"通行计数异常：{e}", "warn")
                 if dev and self.rules:
                     t0 = time.time()
                     alarm_dets = self._gate(dev, dets)
@@ -900,6 +917,14 @@ class Engine:
         elif cmd == "test":
             self.test_alarm()
 
+    def ask(self, q: str, use_llm: bool = True) -> dict:
+        """问答入口（同步，调用方自建线程）：统计先行，模型润色。"""
+        try:
+            return self.asker.answer(q, use_llm=use_llm)
+        except Exception as e:
+            return {"ok": False, "q": q, "answer": f"问答出错：{e}", "base": "",
+                    "facts": {}, "used_llm": False, "err": str(e), "ms": 0}
+
     def test_alarm(self, severity: str = "critical") -> None:
         """手动触发一条测试报警，便于现场联调。"""
         dev = (self.devices or [{"id": 0, "name": "测试通道"}])[0]
@@ -1006,9 +1031,16 @@ class Engine:
                 fw = {"blocked": None, "err": "未扫描"}
         except Exception as e:
             fw = {"blocked": [], "err": str(e)}
+        try:
+            lt = time.localtime()
+            t0 = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+            traffic = self.store.traffic_total(t0, time.time())
+        except Exception:
+            traffic = {}
         return {
             "online": online,
             "total": len(self.streams),
+            "traffic_today": traffic,
             "mqtt": self.mqtt.connected,
             "mqtt_error": self.mqtt.last_error,
             "mqtt_pub": self.mqtt.counter,

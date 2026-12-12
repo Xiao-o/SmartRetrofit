@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ..config import DATA_DIR, SEVERITY
 from .theme import C
+from .theme import C, sev_color
 from .tablex import TableX
 from .evdesc import short_desc
 
@@ -28,7 +29,7 @@ class EventDetail(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 12)
         sev = ev.get("severity", "info")
-        color = SEVERITY.get(sev, ("", "#fff"))[1]
+        color = sev_color(SEVERITY.get(sev, ("", "#fff"))[1])
         hd = QLabel(f"<span style='color:{color};font-size:17px;font-weight:800'>"
                     f"【{SEVERITY.get(sev,('',''))[0]}】</span> "
                     f"<span style='font-size:15px;font-weight:700'>{ev.get('device_name','')}</span>")
@@ -36,7 +37,7 @@ class EventDetail(QDialog):
         img = QLabel()
         img.setMinimumHeight(300)
         img.setAlignment(Qt.AlignCenter)
-        img.setStyleSheet("background:#05070b;border:1px solid #232d3d;border-radius:8px;")
+        img.setStyleSheet(f"background:{C['video_bg']};border:1px solid {C['border']};border-radius:8px;")
         snap = ev.get("snapshot")
         if snap and Path(snap).exists():
             pm = QPixmap(snap)
@@ -56,7 +57,7 @@ class EventDetail(QDialog):
             ("详情", ev.get("detail")),
             ("确认", f"{'已确认 by ' + str(ev.get('ack_by')) if ev.get('ack') else '未确认'}")
         ]
-        info.setHtml("<br>".join(f"<span style='color:#7c8899'>{k}：</span>{v}" for k, v in rows))
+        info.setHtml("<br>".join(f"<span style='color:{C['sub']}'>{k}：</span>{v}" for k, v in rows))
         lay.addWidget(info)
 
         bt = QHBoxLayout()
@@ -149,7 +150,7 @@ class EventsPage(QWidget):
             self.tbl.setItem(row, 0, it0)
             sev = ev.get("severity", "info")
             it1 = QTableWidgetItem(SEVERITY.get(sev, ("", ""))[0])
-            it1.setForeground(QColor(SEVERITY.get(sev, ("", "#fff"))[1]))
+            it1.setForeground(QColor(sev_color(SEVERITY.get(sev, ("", "#fff"))[1])))
             self.tbl.setItem(row, 1, it1)
             self.tbl.setItem(row, 2, QTableWidgetItem(ev.get("device_name", "")))
             self.tbl.setItem(row, 3, QTableWidgetItem(ev.get("obj_label", "")))

@@ -201,6 +201,29 @@ class ApiServer:
                 if p == "/api/stats":
                     self._json(eng.store.stats_today())
                     return
+                # 智能问答：手机端/网页端直接问"刚才发生了什么"
+                if p == "/api/ask":
+                    q = ((qs.get("q") or [""])[0] or "").strip()
+                    if not q:
+                        self._json({"ok": False, "error": "缺少 q 参数"}, 400)
+                        return
+                    llm = (qs.get("llm") or ["1"])[0] not in ("0", "false", "no")
+                    r = eng.ask(q, use_llm=llm)
+                    f = r.get("facts") or {}
+                    self._json({"ok": r.get("ok"), "q": q, "answer": r.get("answer"),
+                                "used_llm": r.get("used_llm"), "err": r.get("err"),
+                                "ms": r.get("ms"),
+                                "window": f.get("win_text"), "device": f.get("device"),
+                                "traffic": f.get("traffic"), "events": f.get("event_total")})
+                    return
+                if p == "/api/traffic":
+                    now = time.time()
+                    t1 = float((qs.get("end") or [now])[0] or now)
+                    t0 = float((qs.get("start") or [t1 - 3600])[0])
+                    self._json({"start": t0, "end": t1,
+                                "items": eng.store.traffic(t0, t1),
+                                "total": eng.store.traffic_total(t0, t1)})
+                    return
                 if p == "/api/streams":
                     out = []
                     for d in eng.store.devices():

@@ -4,31 +4,38 @@ from __future__ import annotations
 import time
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel,
                                QMainWindow, QMenu, QPushButton, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from ..config import APP_NAME, APP_VER, SEVERITY, app_dir, icon_path, res_dir
+from ..config import (APP_NAME, APP_VER, SEVERITY, app_dir, icon_path, res_dir,
+                      save_config)
 from ..core.engine import Engine
 from ..core.httpapi import ApiServer
 from ..core.store import Store
 from .page_aivision import AiVisionPage
+from .page_ask import AskPage
 from .page_devices import DevicesPage
 from .page_events import EventsPage
 from .page_monitor import MonitorPage
 from .page_rules import RulesPage
 from .page_settings import SettingsPage
 from .page_triggerlog import TriggerLogPage
-from .theme import QSS, C
+from . import theme
+from .theme import C
 from .widgets import AlarmBanner, StatusDot, Toast
 
 
-#: 侧栏导航（顺序即页面顺序，goto 依赖它定位）
-NAV = [("monitor", "实时监控"), ("aivision", "AI 值班员"), ("devices", "设备管理"),
+#: 侧栏导航（顺序即页面顺序，goto 依赖它定位）；第二项是分组小标题
+NAV = [("monitor", "实时监控"), ("aivision", "AI 值班员"), ("ask", "智能问答"),
+       ("devices", "设备管理"),
        ("rules", "规则策略"), ("events", "事件中心"), ("triggerlog", "触发日志"),
        ("settings", "系统设置")]
+
+#: 分组：在第几个导航项之前插入小标题（"监控" 从第一项开始，不插标题）
+NAV_GROUPS = {3: "管理", 7: "系统"}
 
 
 class MainWindow(QMainWindow):
@@ -157,17 +164,31 @@ class MainWindow(QMainWindow):
         self.pages: Dict[str, QWidget] = {}
         items = NAV
         for i, (key, text) in enumerate(items):
+            if i in NAV_GROUPS:
+                gl = QLabel(NAV_GROUPS[i])
+                gl.setObjectName("NavGroup")
+                sv.addWidget(gl)
             b = QPushButton(text)
             b.setObjectName("NavBtn")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setMinimumHeight(38)
+            b.setToolTip(f"{text}　Ctrl+{i + 1}")
             self.nav_group.addButton(b, i)
             sv.addWidget(b)
             if i == 0:
                 b.setChecked(True)
             b.clicked.connect(lambda _=False, k=key: self.goto(k))
         sv.addStretch(1)
+
+        # 主题一键切换（Win11 那套"深/浅色"开关，Ctrl+Shift+L 同效）
+        self.btn_theme = QPushButton(self._theme_btn_text())
+        self.btn_theme.setObjectName("Ghost")
+        self.btn_theme.setCursor(Qt.PointingHandCursor)
+        self.btn_theme.setToolTip("在浅色 / 深色之间切换（Ctrl+Shift+L）")
+        self.btn_theme.clicked.connect(self.toggle_theme)
+        sv.addWidget(self.btn_theme)
+        sv.addSpacing(6)
 
         # 侧栏底部状态
         box = QFrame()
@@ -221,6 +242,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.pages["monitor"] = MonitorPage(self.engine)
         self.pages["aivision"] = AiVisionPage(self.engine)
+        self.pages["ask"] = AskPage(self.engine)
         self.pages["devices"] = DevicesPage(self.engine)
         self.pages["rules"] = RulesPage(self.engine)
         self.pages["events"] = EventsPage(self.engine)
@@ -237,6 +259,7 @@ class MainWindow(QMainWindow):
         self.pages["devices"].changed.connect(self.sig_streams.emit)
         self.pages["rules"].changed.connect(self.sig_streams.emit)
         self.pages["settings"].saved.connect(self._on_settings_saved)
+        self.pages["settings"].themeChanged.connect(self._on_theme_changed)
 
     def _wire(self):
         self.sig_event.connect(self._on_event)
@@ -252,6 +275,71 @@ class MainWindow(QMainWindow):
         page = self.pages[key]
         if hasattr(page, "reload"):
             page.reload()
+
+    # ---------------------------------------------------------------- 主题
+    def _theme_btn_text(self) -> str:
+        return "☾  切换到深色" if theme.is_dark() else "☀  切换到浅色"
+
+    def toggle_theme(self) -> None:
+        self.set_theme("light" if theme.is_dark() else "dark")
+
+    def set_theme(self, scheme: str, accent: Optional[str] = None,
+                  save: bool = True) -> None:
+        """切换主题并重建界面（内联样式是构造时拼死的，只能重建）。"""
+        keep = self._current_key()
+        theme.apply(scheme, accent or theme.accent())
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(theme.qss())
+        if save:
+            ui = dict(self.cfg.get("ui") or {})
+            ui["theme"] = scheme
+            ui["accent"] = theme.accent()
+            self.cfg["ui"] = ui
+            try:
+                save_config(self.cfg)
+            except Exception:
+                pass
+        self.rebuild_ui(keep)
+
+    def _current_key(self) -> str:
+        w = self.stack.currentWidget() if hasattr(self, "stack") else None
+        for k, _ in NAV:
+            if self.pages.get(k) is w:
+                return k
+        return "monitor"
+
+    def rebuild_ui(self, keep: str = "monitor") -> None:
+        """销毁并重建整个中央区（保留当前页、窗口尺寸与业务对象）。"""
+        for t in list(getattr(self, "toasts", []) or []):
+            try:
+                t.deleteLater()
+            except Exception:
+                pass
+        self.toasts = []
+        try:
+            self.nav_group.deleteLater()
+        except Exception:
+            pass
+        for pg in (self.pages or {}).values():
+            try:
+                if hasattr(pg, "stop_loops"):
+                    pg.stop_loops()
+            except Exception:
+                pass
+        old = self.takeCentralWidget()
+        if old is not None:
+            old.setParent(None)
+            old.deleteLater()
+        self._build()
+        self.goto(keep if keep in self.pages else "monitor")
+        try:
+            self._tick()          # 顶栏是新控件，立刻填一次，别留空
+        except Exception:
+            pass
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
 
     # ---------------------------------------------------------------- 事件
     def _on_event(self, ev: dict) -> None:
@@ -311,6 +399,22 @@ class MainWindow(QMainWindow):
         self._layout_toasts()
 
     def keyPressEvent(self, e):
+        # Ctrl+1~8 直跳页面，Ctrl+Shift+L 切深浅色，F1 打开使用手册
+        if e.modifiers() & Qt.ControlModifier and Qt.Key_1 <= e.key() <= Qt.Key_8:
+            idx = e.key() - Qt.Key_1
+            if idx < len(NAV):
+                self.goto(NAV[idx][0])
+            e.accept()
+            return
+        if (e.modifiers() & Qt.ControlModifier and e.modifiers() & Qt.ShiftModifier
+                and e.key() == Qt.Key_L):
+            self.toggle_theme()
+            e.accept()
+            return
+        if e.key() == Qt.Key_F1:
+            self._open_manual()
+            e.accept()
+            return
         if e.key() == Qt.Key_F11:
             self.pages["monitor"].toggle_fullscreen()
             e.accept()
@@ -321,6 +425,17 @@ class MainWindow(QMainWindow):
             e.accept()
             return
         super().keyPressEvent(e)
+
+    def _open_manual(self) -> None:
+        """F1：就近找一份使用手册用系统默认程序打开。"""
+        for p in (app_dir() / "使用手册.md", app_dir() / "docs" / "使用手册.md",
+                  res_dir() / "使用手册.md"):
+            try:
+                if p.exists():
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+                    return
+            except Exception:
+                pass
 
     # ---------------------------------------------------------------- 日志
     def _on_log(self, msg: str, level: str = "info") -> None:
@@ -336,6 +451,10 @@ class MainWindow(QMainWindow):
 
     def _on_settings_saved(self) -> None:
         self.pages["monitor"].rebuild()
+
+    def _on_theme_changed(self, scheme: str, accent: str) -> None:
+        """设置页改了主题：延后一拍换肤，避免在信号回调里销毁发信号的控件。"""
+        QTimer.singleShot(0, lambda: self.set_theme(scheme, accent, save=True))
 
     # ---------------------------------------------------------------- 时钟
     def _tick(self) -> None:
@@ -366,8 +485,10 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         try:
-            from ..config import save_config
-            self.cfg["ui"] = {"w": self.width(), "h": self.height()}
+            ui = dict(self.cfg.get("ui") or {})
+            ui.update({"w": self.width(), "h": self.height(),
+                       "theme": theme.pref(), "accent": theme.accent()})
+            self.cfg["ui"] = ui
             save_config(self.cfg)
         except Exception:
             pass

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDou
 from ..config import (APP_VER, CLASS_ZH, COCO_NAMES, DATA_DIR, app_dir, list_models,
                       resolve_model, save_config, set_store_root, storage_root)
 from ..core.detector import DEVICE_CHOICES, PROVIDER_LABEL, available_providers, gpu_names
+from . import theme
 from .theme import C
 
 AI_CLASSES = ["person", "car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat",
@@ -26,6 +27,8 @@ AI_CLASSES = ["person", "car", "truck", "bus", "motorcycle", "bicycle", "dog", "
 class SettingsPage(QWidget):
     saved = Signal()
     testAlarm = Signal()
+    #: (scheme, accent)；主窗口收到后立即换肤并重建界面
+    themeChanged = Signal(str, str)
 
     def __init__(self, engine, cfg: dict, parent=None):
         super().__init__(parent)
@@ -61,6 +64,36 @@ class SettingsPage(QWidget):
         grid.setContentsMargins(0, 0, 10, 0)
         grid.setSpacing(12)
 
+        # ---------- 外观与主题（v1.7.7）----------
+        g0 = QGroupBox("外观与主题")
+        h0 = QHBoxLayout(g0)
+        h0.setSpacing(12)
+        h0.addWidget(QLabel("主题"))
+        self.cmb_theme = QComboBox()
+        for key in ("system", "light", "dark"):
+            self.cmb_theme.addItem(theme.SCHEMES[key], key)
+        self.cmb_theme.setMinimumWidth(120)
+        self.cmb_theme.currentIndexChanged.connect(self._pick_theme)
+        h0.addWidget(self.cmb_theme)
+
+        h0.addSpacing(14)
+        h0.addWidget(QLabel("强调色"))
+        self._acc_btns = {}
+        for key, (c1, _c2) in theme.ACCENTS.items():
+            b = QPushButton()
+            b.setFixedSize(26, 26)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(theme.ACCENT_LABEL[key])
+            b.clicked.connect(lambda _=False, k=key: self._pick_accent(k))
+            self._acc_btns[key] = b
+            h0.addWidget(b)
+        h0.addSpacing(14)
+        tip = QLabel("切主题立刻生效；快捷键 Ctrl+Shift+L，Ctrl+1~8 跳页面，F1 打开手册")
+        tip.setWordWrap(True)
+        tip.setStyleSheet(f"color:{C['dim']};font-size:11px;")
+        h0.addWidget(tip, 1)
+        grid.addWidget(g0, 0, 0, 1, 2)
+
         # ---------- MQTT ----------
         g1 = QGroupBox("MQTT 消息服务器")
         f1 = QFormLayout(g1)
@@ -90,7 +123,7 @@ class SettingsPage(QWidget):
         f1.addRow("主题前缀", self._pair(self.ed_prefix, self.ed_site, "站点"))
         f1.addRow("", self.chk_tls)
         g1.setMinimumWidth(430)
-        grid.addWidget(g1, 0, 0)
+        grid.addWidget(g1, 1, 0)
 
         # ---------- 接入信息 ----------
         g2 = QGroupBox("手机端接入信息")
@@ -107,7 +140,7 @@ class SettingsPage(QWidget):
         self.lbl_qr.setStyleSheet(f"color:{C['dim']};font-size:11px;")
         v2.addWidget(self.lbl_qr)
         g2.setMinimumWidth(360)
-        grid.addWidget(g2, 0, 1)
+        grid.addWidget(g2, 1, 1)
 
         # ---------- AI ----------
         g3 = QGroupBox("AI 识别模型")
@@ -205,7 +238,7 @@ class SettingsPage(QWidget):
         lbl_cls_tip.setStyleSheet(f"color:{C['dim']};font-size:11px;")
         f3.addRow("", lbl_cls_tip)
         g3.setMinimumWidth(440)
-        grid.addWidget(g3, 1, 0)
+        grid.addWidget(g3, 2, 0)
 
         # ---------- 报警 ----------
         g4 = QGroupBox("声光报警")
@@ -221,7 +254,7 @@ class SettingsPage(QWidget):
         f4.addRow("", self.chk_full)
         f4.addRow("外部联动", self.ed_hook)
         g4.setMinimumWidth(360)
-        grid.addWidget(g4, 1, 1)
+        grid.addWidget(g4, 2, 1)
 
         # ---------- 服务与存储 ----------
         g5 = QGroupBox("服务与存储")
@@ -242,7 +275,7 @@ class SettingsPage(QWidget):
         f5.addRow("", self.chk_http)
         f5.addRow("", row5)
         g5.setMinimumWidth(430)
-        grid.addWidget(g5, 2, 0)
+        grid.addWidget(g5, 3, 0)
 
         # ---------- 关于 ----------
         g6 = QGroupBox("关于与自检")
@@ -279,11 +312,11 @@ class SettingsPage(QWidget):
         hb6.addStretch(1)
         v6.addLayout(hb6)
         g6.setMinimumWidth(360)
-        grid.addWidget(g6, 2, 1)
+        grid.addWidget(g6, 3, 1)
 
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
-        grid.setRowStretch(3, 1)
+        grid.setRowStretch(4, 1)
         for i in range(grid.count()):
             w = grid.itemAt(i).widget()
             if w is not None:
@@ -467,6 +500,26 @@ class SettingsPage(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "向导启动失败", str(e))
 
+    # ---------- 外观 ----------
+    def _pick_theme(self, _idx: int = 0) -> None:
+        scheme = self.cmb_theme.currentData() or "dark"
+        self.themeChanged.emit(str(scheme), theme.accent())
+
+    def _pick_accent(self, key: str) -> None:
+        self._sync_accent_btns(key)
+        scheme = self.cmb_theme.currentData() or "dark"
+        self.themeChanged.emit(str(scheme), key)
+
+    def _sync_accent_btns(self, cur: Optional[str] = None) -> None:
+        cur = cur or theme.accent()
+        for k, b in self._acc_btns.items():
+            c1 = theme.ACCENTS[k][0]
+            ring = C["text"] if k == cur else "transparent"
+            w = 3 if k == cur else 2
+            b.setStyleSheet(
+                f"QPushButton{{background:{c1};border:{w}px solid {ring};border-radius:13px;}}"
+                f"QPushButton:hover{{border:2px solid {C['accent']};}}")
+
     # ---------- 数据 ----------
     def showEvent(self, e):
         super().showEvent(e)
@@ -479,6 +532,12 @@ class SettingsPage(QWidget):
 
     def load(self):
         c = self.cfg
+        ui = c.get("ui") or {}
+        idx = self.cmb_theme.findData(str(ui.get("theme", "dark")))
+        self.cmb_theme.blockSignals(True)
+        self.cmb_theme.setCurrentIndex(idx if idx >= 0 else 2)
+        self.cmb_theme.blockSignals(False)
+        self._sync_accent_btns(str(ui.get("accent", theme.accent())))
         m = c.get("mqtt", {})
         self.chk_mqtt.setChecked(bool(m.get("enabled", True)))
         self.ed_host.setText(str(m.get("host", "")))

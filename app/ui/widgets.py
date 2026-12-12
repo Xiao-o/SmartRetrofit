@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLab
 
 from ..config import CLASS_COLOR, CLASS_ZH, SEVERITY
 from .theme import C
+from .theme import C, sev_color
 
 
 def bgr_to_qimage(arr: np.ndarray) -> QImage:
@@ -86,7 +87,7 @@ class VideoTile(QFrame):
         path = QPainterPath()
         path.addRoundedRect(QRectF(r), 10, 10)
         p.setClipPath(path)
-        p.fillRect(r, QColor("#05070b"))
+        p.fillRect(r, QColor(C['video_bg']))
 
         img_rect = QRectF(r)
         if self._img is not None and not self._img.isNull():
@@ -317,9 +318,9 @@ class Toast(QFrame):
         self.setFixedSize(330, 88)
         self.setCursor(Qt.PointingHandCursor)
         sev = ev.get("severity", "info")
-        color = SEVERITY.get(sev, ("", "#32d74b"))[1]
+        color = sev_color(SEVERITY.get(sev, ("", "#32d74b"))[1])
         self.setStyleSheet(f"""
-            #Card {{ background: #121926; border: 1px solid {color}77;
+            #Card {{ background: {C['panel']}; border: 1px solid {color}77;
                       border-left: 4px solid {color}; border-radius: 8px; }}
             QLabel {{ background: transparent; }}
         """)

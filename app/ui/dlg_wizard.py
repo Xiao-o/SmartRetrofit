@@ -65,7 +65,7 @@ class SetupWizard(QDialog):
         # 窗口高过 680 就会顶出屏幕底部、挡住按钮。
         self.setMinimumSize(940, 580)
         self.resize(1020, 660)
-        self.setStyleSheet(theme.QSS)
+        self.setStyleSheet(theme.qss())
 
         self.kick = QTimer(self)
         self.kick.setInterval(300)
@@ -84,7 +84,7 @@ class SetupWizard(QDialog):
         head.setSpacing(10)
         self.lbl_step = QLabel("1 / 5")
         self.lbl_step.setStyleSheet(
-            f"color:#fff;background:{C['accent']};border-radius:9px;"
+            f"color:#ffffff;background:{C['accent']};border-radius:9px;"
             f"padding:2px 10px;font-size:12px;font-weight:700;")
         head.addWidget(self.lbl_step, 0, Qt.AlignTop)
         box = QVBoxLayout()
@@ -149,7 +149,7 @@ class SetupWizard(QDialog):
         cl.setContentsMargins(26, 24, 26, 24)
         cl.setSpacing(14)
         t = QLabel("先花 20 秒检查这台电脑能不能跑起来")
-        t.setStyleSheet("font-size:17px;font-weight:700;color:#fff;")
+        t.setStyleSheet(f"font-size:17px;font-weight:700;color:{C['title']};")
         cl.addWidget(t)
         body = QLabel(
             "检查内容包括：系统位数、内存、磁盘空间、显卡与推理库、"
@@ -172,7 +172,7 @@ class SetupWizard(QDialog):
             n = QLabel(icon)
             n.setStyleSheet(f"color:{col};font-size:20px;font-weight:800;")
             s = QLabel(txt)
-            s.setStyleSheet("font-size:13px;color:#fff;")
+            s.setStyleSheet(f"font-size:13px;color:{C['title']};")
             bl.addWidget(n)
             bl.addWidget(s)
             row.addWidget(b, 1)
@@ -213,7 +213,7 @@ class SetupWizard(QDialog):
         cl.setContentsMargins(16, 14, 16, 14)
         cl.setSpacing(8)
         h = QLabel("需要补齐的组件")
-        h.setStyleSheet("font-size:14px;font-weight:700;color:#fff;")
+        h.setStyleSheet(f"font-size:14px;font-weight:700;color:{C['title']};")
         cl.addWidget(h)
         self.choose_box = QVBoxLayout()
         self.choose_box.setSpacing(6)
@@ -266,7 +266,7 @@ class SetupWizard(QDialog):
         al.setContentsMargins(16, 12, 16, 12)
         al.setSpacing(8)
         h2 = QLabel("下载说明与条款")
-        h2.setStyleSheet("font-size:14px;font-weight:700;color:#fff;")
+        h2.setStyleSheet(f"font-size:14px;font-weight:700;color:{C['title']};")
         al.addWidget(h2)
         self.txt_terms = QTextBrowser()
         self.txt_terms.setMinimumHeight(140)
@@ -289,7 +289,7 @@ class SetupWizard(QDialog):
         cl.setContentsMargins(18, 16, 18, 16)
         cl.setSpacing(10)
         self.lbl_cur = QLabel("准备中…")
-        self.lbl_cur.setStyleSheet("font-size:14px;font-weight:700;color:#fff;")
+        self.lbl_cur.setStyleSheet(f"font-size:14px;font-weight:700;color:{C['title']};")
         cl.addWidget(self.lbl_cur)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -335,7 +335,7 @@ class SetupWizard(QDialog):
         cl.setContentsMargins(24, 22, 24, 22)
         cl.setSpacing(12)
         self.lbl_done_t = QLabel("可以开始使用了")
-        self.lbl_done_t.setStyleSheet("font-size:18px;font-weight:700;color:#fff;")
+        self.lbl_done_t.setStyleSheet(f"font-size:18px;font-weight:700;color:{C['title']};")
         cl.addWidget(self.lbl_done_t)
         self.lbl_done = QLabel("")
         self.lbl_done.setWordWrap(True)
@@ -580,7 +580,7 @@ class SetupWizard(QDialog):
             box.setSpacing(2)
             n = QLabel(f"{p.name}　<span style='color:{C['accent']};'>"
                        f"{p.size_txt}</span>")
-            n.setStyleSheet("font-size:13px;color:#fff;font-weight:600;")
+            n.setStyleSheet(f"font-size:13px;color:{C['title']};font-weight:600;")
             d = QLabel(p.desc)
             d.setWordWrap(True)
             d.setStyleSheet(f"color:{C['sub']};font-size:12px;")

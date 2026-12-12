@@ -141,7 +141,7 @@ DB_PATH = DATA_DIR / "camsys.db"
 CFG_PATH = DATA_DIR / "config.json"
 
 APP_NAME = "老旧监控智能化改造平台"
-APP_VER = "1.7.5"
+APP_VER = "1.7.7"
 
 VLM_DIR_NAME = "vlm"
 
@@ -271,6 +271,18 @@ DEFAULT_CONFIG = {
         "mode": "behavior",
         "on_alarm": True,
         "max_side": 640,
+    },
+    # 智能问答：统计直答（必开）+ 大模型润色（复用同一个 llama-server）
+    "ask": {
+        "enabled": True,
+        "count": True,
+        "llm": True,
+        "max_tokens": 200,
+        "timeout": 90,
+    },
+    "ui": {
+        "theme": "dark",          # light / dark / system
+        "accent": "blue",         # blue / teal / purple / green / orange / rose
     },
 }
 

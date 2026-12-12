@@ -142,6 +142,25 @@ def vc_present() -> bool:
     return all((d / n).exists() for n in ("vcruntime140.dll", "msvcp140.dll"))
 
 
+def _find_weight(fname: str) -> Optional[Path]:
+    """在"可能放权重"的几个目录里找，顺序与 config.vlm_dir() 保持一致。
+
+    下载落地点永远是 target_dir()，但手工拷进去的权重通常在 exe 同级的
+    models/vlm（绿色版习惯）。只认 target_dir 会让首次运行向导把已经放好的
+    2.9 GB 权重当成"未安装"，逼用户再下一次。
+    """
+    if not fname:
+        return None
+    from ..config import DATA_DIR, VLM_DIR_NAME, app_dir, models_root
+    for d in (models_root() / VLM_DIR_NAME,          # = target_dir()，下载落地点
+              app_dir() / "models" / VLM_DIR_NAME,   # 绿色版：程序目录
+              DATA_DIR / VLM_DIR_NAME):              # 老版本数据目录
+        q = d / fname
+        if _size_of(q) > 0:
+            return q
+    return None
+
+
 def scan(src: str = "") -> Dict:
     """返回 {'items': [...], 'need': [...], 'total': 字节, 'free': 字节, 'dir': Path}"""
     items: List[Pack] = []
@@ -193,7 +212,8 @@ def scan(src: str = "") -> Dict:
         elif p.id == "vlm_bin":
             pass                       # 已按"程序目录 / _internal"两处判断过
         else:
-            p.present = bool(_size_of(p.path))
+            # 先按"到处找权重"判定，再退回下载目标目录
+            p.present = bool(_find_weight(p.file)) if p.file else bool(_size_of(p.path))
         if not p.present and p.fix == "download":
             need.append(p)
 

@@ -1,7 +1,7 @@
 # 老旧监控智能化改造平台 · Ubuntu 64 位部署与运维手册
 
-**版本** v1.7.8　**适用系统** Ubuntu 22.04 / 24.04 LTS（x86_64，glibc ≥ 2.35）  
-**产物** `SmartRetrofit_1.7.8_ubuntu_x64_ai.tar.gz`
+**版本** v1.7.9　**适用系统** Ubuntu 22.04 / 24.04 LTS（x86_64，glibc ≥ 2.35）  
+**产物** `SmartRetrofit_1.7.9_ubuntu_x64_ai.tar.gz`
 
 ---
 
@@ -34,7 +34,7 @@
 
 ```bash
 # 1 解压
-tar -xzf SmartRetrofit_1.7.8_ubuntu_x64_ai.tar.gz
+tar -xzf SmartRetrofit_1.7.9_ubuntu_x64_ai.tar.gz
 
 # 2 补依赖（只需一次）
 sudo apt update
@@ -94,9 +94,9 @@ cd SmartRetrofit
 
 **权重跨平台通用**，Windows 版那两个 `.gguf` 原样拷过来即可。
 
-### 1.3.1 v1.7.8 修复说明（2026-12-12）
+### 1.3.1 v1.7.9 修复说明（2026-12-12）
 
-本版只修两处打包缺陷，界面与功能与 v1.7.7 完全一致：
+本版只修打包与路径判断缺陷，界面与功能与 v1.7.7 完全一致：
 
 1. **AI 推理库混版**：随包的 `onnxruntime.dll` 曾是旧版本，自检报
    `cannot import name set_default_logger_callback`，AI 降级为运动检测。
@@ -106,8 +106,12 @@ cd SmartRetrofit
    于是把那个只有运行时、没有权重的目录当成了权重目录，而权重明明在 `models/vlm`。
    现改为**先认 `.gguf` 权重、再看 bin**。
 
+3. **首次运行向导误报"未安装"**：向导的下载清单是另一套判断，写死只认
+   `SmartRetrofit_Data/models/vlm`，权重放在 `models/vlm` 时第 2 步仍标
+   「未安装（需下载 2.3 GB）」，会诱导用户重复下载。现已与自检统一，三处候选目录都会查。
+
 > 因此本版**权重放在 `models/vlm/` 或 `SmartRetrofit_Data/models/vlm/` 都能认**，
-> 两个位置任选其一即可，不需要改任何配置。
+> 两个位置任选其一即可，向导与自检都不会再要求下载。
 
 ### 1.4 v1.7.7 带来什么
 
@@ -192,7 +196,7 @@ sudo apt install -y alsa-utils         # 提供 aplay
 
 ```bash
 sudo mkdir -p /opt
-sudo tar -xzf SmartRetrofit_1.7.8_ubuntu_x64_ai.tar.gz -C /opt
+sudo tar -xzf SmartRetrofit_1.7.9_ubuntu_x64_ai.tar.gz -C /opt
 sudo chown -R "$USER":"$USER" /opt/SmartRetrofit
 sudo chmod +x /opt/SmartRetrofit/SmartRetrofit /opt/SmartRetrofit/SmartRetrofit.sh
 ```

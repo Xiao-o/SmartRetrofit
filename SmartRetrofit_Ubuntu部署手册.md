@@ -1,7 +1,7 @@
 # 老旧监控智能化改造平台 · Ubuntu 64 位部署与运维手册
 
-**版本** v1.7.5　**适用系统** Ubuntu 22.04 / 24.04 LTS（x86_64，glibc ≥ 2.35）
-**产物** `SmartRetrofit_1.7.5_ubuntu_x64_ai.tar.gz`
+**版本** v1.7.8　**适用系统** Ubuntu 22.04 / 24.04 LTS（x86_64，glibc ≥ 2.35）  
+**产物** `SmartRetrofit_1.7.8_ubuntu_x64_ai.tar.gz`
 
 ---
 
@@ -34,7 +34,7 @@
 
 ```bash
 # 1 解压
-tar -xzf SmartRetrofit_1.7.5_ubuntu_x64_ai.tar.gz
+tar -xzf SmartRetrofit_1.7.8_ubuntu_x64_ai.tar.gz
 
 # 2 补依赖（只需一次）
 sudo apt update
@@ -88,11 +88,37 @@ cd SmartRetrofit
 
 | 缺的东西 | 体积 | 补法 |
 |---|---|---|
-| `Qwen3VL-4B-Instruct-Q4_K_M.gguf` | 2.4 GB | 见 [十、AI 值班员](#十ai-值班员) |
-| `mmproj-Qwen3VL-4B-Instruct-F16.gguf` | 433 MB | 同上 |
+| `Qwen3VL-4B-Instruct-Q4_K_M.gguf` | 2.3 GB | 见 [十、AI 值班员](#十ai-值班员) |
+| `mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf` | 0.42 GB | 同上 |
 | `yolov8s.onnx` / `yolov8m.onnx` | 44 / 100 MB | 可选，见 [九、模型配置](#九模型配置) |
 
 **权重跨平台通用**，Windows 版那两个 `.gguf` 原样拷过来即可。
+
+### 1.3.1 v1.7.8 修复说明（2026-12-12）
+
+本版只修两处打包缺陷，界面与功能与 v1.7.7 完全一致：
+
+1. **AI 推理库混版**：随包的 `onnxruntime.dll` 曾是旧版本，自检报
+   `cannot import name set_default_logger_callback`，AI 降级为运动检测。
+   已在干净环境重建（`onnxruntime==1.24.4`）。
+2. **AI 值班员误报"缺少模型权重"**：程序首次启动会把 106 MB 的 llama.cpp 运行时
+   释放到 `SmartRetrofit_Data/models/vlm/bin`；旧代码判断权重目录时**先看有没有 bin**，
+   于是把那个只有运行时、没有权重的目录当成了权重目录，而权重明明在 `models/vlm`。
+   现改为**先认 `.gguf` 权重、再看 bin**。
+
+> 因此本版**权重放在 `models/vlm/` 或 `SmartRetrofit_Data/models/vlm/` 都能认**，
+> 两个位置任选其一即可，不需要改任何配置。
+
+### 1.4 v1.7.7 带来什么
+
+| 新能力 | 位置 | 要不要额外资源 |
+|---|---|---|
+| 智能问答 | 侧栏「智能问答」，问「刚才过了几个人 / 今天报警几次」直接出答案 | 复用同一个 llama-server 跑纯文本，**不额外占显存**；不装权重也能答（统计直答） |
+| 通行计数 | 后台自动累积，落 `traffic` 表 | 每帧多几毫秒 CPU；同一目标只计 1 次 |
+| 外观主题 | 侧栏左下角或「系统设置 → 外观与主题」 | 浅色 / 深色 / 跟随系统 + 6 种强调色，`Ctrl+Shift+L` 切换 |
+| 新增接口 | `GET /api/ask?q=&llm=`、`GET /api/traffic?start=&end=` | 手机端与第三方系统都能调 |
+
+> 计数从 1.7.7 才开始累积，**查不到 1.7.5 时期的通行数**；「设备管理」里关掉「识别」的通道也不计数。
 
 ---
 
@@ -166,7 +192,7 @@ sudo apt install -y alsa-utils         # 提供 aplay
 
 ```bash
 sudo mkdir -p /opt
-sudo tar -xzf SmartRetrofit_1.7.5_ubuntu_x64_ai.tar.gz -C /opt
+sudo tar -xzf SmartRetrofit_1.7.8_ubuntu_x64_ai.tar.gz -C /opt
 sudo chown -R "$USER":"$USER" /opt/SmartRetrofit
 sudo chmod +x /opt/SmartRetrofit/SmartRetrofit /opt/SmartRetrofit/SmartRetrofit.sh
 ```
@@ -555,8 +581,8 @@ ffplay -rtsp_transport tcp "rtsp://user:pass@192.168.1.100:554/Streaming/Channel
 放到 `models/vlm/`（程序目录或 `SmartRetrofit_Data/models/vlm/` 都认）：
 
 ```
-Qwen3VL-4B-Instruct-Q4_K_M.gguf      2.4 GB   主模型
-mmproj-Qwen3VL-4B-Instruct-F16.gguf  433 MB   视觉投影（多模态必需）
+Qwen3VL-4B-Instruct-Q4_K_M.gguf      2.3 GB   主模型
+mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf 0.42 GB  视觉投影（多模态必需）
 ```
 
 少 `mmproj` 的表现：能加载、能对话，但**看不了图**，一给画面就报错。
@@ -601,7 +627,7 @@ tail -f SmartRetrofit_Data/data/logs/vlm-server.log
 ```bash
 cd models/vlm/bin
 LD_LIBRARY_PATH=. ./llama-server -m ../Qwen3VL-4B-Instruct-Q4_K_M.gguf \
-  --mmproj ../mmproj-Qwen3VL-4B-Instruct-F16.gguf -c 4096 --port 18080
+  --mmproj ../mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf -c 4096 --port 18080
 ```
 
 能起来说明包没问题，问题在程序侧；起不来按上面报错对照。

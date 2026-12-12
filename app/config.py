@@ -141,7 +141,7 @@ DB_PATH = DATA_DIR / "camsys.db"
 CFG_PATH = DATA_DIR / "config.json"
 
 APP_NAME = "老旧监控智能化改造平台"
-APP_VER = "1.7.7"
+APP_VER = "1.7.8"
 
 VLM_DIR_NAME = "vlm"
 
@@ -154,11 +154,15 @@ def vlm_dir() -> Path:
     """
     cands = [models_root() / VLM_DIR_NAME, app_dir() / "models" / VLM_DIR_NAME,
              DATA_DIR / VLM_DIR_NAME]
-    for cand in cands:
-        if (cand / "bin").exists():
-            return cand
+    # 先认"真有权重"的目录：这个函数是给权重定位用的，权重才是主角。
+    # 曾经先判断 bin，结果数据目录里只被复制了 bin（106 MB 运行时），
+    # 权重明明躺在 exe 同级 models/vlm 里，自检却报"缺少模型权重"。
     for cand in cands:
         if cand.is_dir() and any(cand.glob("*.gguf")):
+            return cand
+    # 没有权重再看谁带运行时（首次运行还没下载权重的场景）
+    for cand in cands:
+        if (cand / "bin").exists():
             return cand
     return cands[0]
 

@@ -44,8 +44,29 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-linux.txt
 
+      - name: 环境诊断
+        run: |
+          echo "python3 -> $(command -v python3 || echo 无)"
+          python3 -V
+          echo "python  -> $(command -v python || echo 无)"
+          python -V 2>&1 || true
+          python3 -c "import PySide6, onnxruntime, cv2, numpy, PyInstaller; print('deps ok')" || echo "deps 缺失"
+
       - name: 打包
-        run: bash .build/build_linux.sh
+        run: |
+          set +e
+          bash -x .build/build_linux.sh > /tmp/build_out.txt 2>&1
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            {
+              echo "## 打包失败（rc=$rc）"
+              echo '```'
+              tail -100 /tmp/build_out.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat /tmp/build_out.txt
+            exit $rc
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -104,9 +125,28 @@ jobs:
         run: |
           python -c "import onnxruntime as o, PySide6, numpy; print('onnxruntime', o.__version__, o.get_available_providers()); print('PySide6', PySide6.__version__); print('numpy', numpy.__version__)"
 
+      - name: 环境诊断
+        run: |
+          echo "python3 -> $(command -v python3 || echo 无)"
+          python3 -V
+          python3 -c "import PySide6, onnxruntime, cv2, numpy, PyInstaller; print('deps ok')" || echo "deps 缺失"
+
       - name: 打包
         # arm64 runner 上没有 CUDA，llama.cpp 只能取 CPU 版
-        run: SR_LLAMA_VARIANT=cpu bash .build/build_linux.sh
+        run: |
+          set +e
+          SR_LLAMA_VARIANT=cpu bash -x .build/build_linux.sh > /tmp/build_out.txt 2>&1
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            {
+              echo "## 打包失败（rc=$rc）"
+              echo '```'
+              tail -100 /tmp/build_out.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat /tmp/build_out.txt
+            exit $rc
+          fi
 
       # 关键一步：把包里最高的 GLIBC 需求符号打出来。
       # 这个数字决定了产物能不能在 JetPack 6（Ubuntu 22.04 / glibc 2.35）上跑：

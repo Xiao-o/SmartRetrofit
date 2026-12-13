@@ -259,6 +259,30 @@ def run_checks(cfg: dict, engine=None) -> dict:
                        f"{platform.system()} {platform.release()}　{platform.machine()}　{bits} 位",
                        sys_tip))
 
+    # ---------- 1b. ARM64 加速器（Jetson 专属信息，x86 上不显示）----------
+    try:
+        from . import archinfo
+        if archinfo.IS_ARM64:
+            if archinfo.is_jetson():
+                parts = [archinfo.model_name() or "NVIDIA Jetson"]
+                l4 = archinfo.l4t_version()
+                if l4:
+                    parts.append(f"L4T {l4}")
+                cu = archinfo.cuda_version()
+                parts.append(f"CUDA {cu or '未检测到'}")
+                parts.append("cuDNN 已装" if archinfo.has_cudnn() else "cuDNN 缺失")
+                items.append(_item("warn" if not archinfo.has_cudnn() else "ok",
+                                   "Jetson 平台", "　".join(parts),
+                                   "" if archinfo.has_cudnn() else
+                                   "缺 cuDNN 只能用 CPU 推理；sudo apt install libcudnn9-cuda-12"))
+            else:
+                items.append(_item("ok", "运行架构", archinfo.summary(),
+                                   "ARM64：无 DirectML，显卡加速仅支持 NVIDIA CUDA"))
+            for w in archinfo.warnings():
+                items.append(_item("warn", "架构提示", w))
+    except Exception:
+        pass
+
     # ---------- 2. 内存 / CPU ----------
     try:
         import psutil

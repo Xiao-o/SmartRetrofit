@@ -267,10 +267,21 @@ class VlmServer:
         三条路（显卡 / 换端口 / 纯 CPU）足够；多出来那一步只会拖慢失败判定。
         """
         if not IS_WIN:
+            # ARM64（Jetson）上官方预编译的 ubuntu-arm64 包是纯 CPU 后端，
+            # 传 -ngl 99 它只会回一句 "not compiled with GPU offload" 然后照旧跑 CPU，
+            # 但会白枚举一次 Vulkan 设备。按 bin 里实际的 libggml-* 判断能力，
+            # 纯 CPU 后端直接把 ngl 设 0。
+            try:
+                from .archinfo import vlm_backend
+                _be = vlm_backend(self.bin_path.parent)
+                _gpu = _be.get("kind") in ("vulkan", "cuda")
+            except Exception:
+                _gpu = True
+            _ngl = self.ngl if _gpu else 0
             return [
-                {"note": "显卡加速", "ngl": self.ngl, "port": self.port,
-                 "wrap": False},
-                {"note": "换端口", "ngl": self.ngl, "port": self.port + 3,
+                {"note": "显卡加速" if _gpu else "CPU 推理", "ngl": _ngl,
+                 "port": self.port, "wrap": False},
+                {"note": "换端口", "ngl": _ngl, "port": self.port + 3,
                  "wrap": False},
                 {"note": "纯 CPU 兜底", "ngl": 0, "port": self.port + 6,
                  "wrap": False, "cpu": True},

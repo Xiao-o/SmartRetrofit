@@ -1,0 +1,33 @@
+# ARM64（aarch64）Linux 运行时依赖 —— NVIDIA Jetson Orin 系列 / 鲲鹏 / 飞腾
+#   python3 -m pip install -r requirements-linux-arm64.txt
+#
+# 为什么不和 x86_64 共用一份：aarch64 上 wheel 的版本被 glibc 卡死，
+# 且部分包没有 Python 3.10 的 aarch64 轮子。下面每个版本都是"实测能装、
+# 能在 JetPack 6（Ubuntu 22.04 / glibc 2.35 / Python 3.10）上导入"的版本。
+#
+# PySide6：aarch64 wheel 到 6.8.0.2 是 manylinux_2_31，6.9.0 起跳到
+#   manylinux_2_39（要求 Ubuntu 24.04）。Jetson 是 22.04，只能停在 6.8.0.2。
+#   在 Ubuntu 24.04 arm64 上可以升到 6.11/6.12，改这一行即可。
+PySide6==6.8.0.2
+# opencv：5.0 的 aarch64 轮子是 manylinux_2_17/2_28，22.04 直接可用
+opencv-python==5.0.0.93
+# numpy：2.3 起不再提供 cp310 的 aarch64 轮子，2.2.6 是最后一个
+numpy==2.2.6
+#
+# onnxruntime（CPU）：1.24+ 的 aarch64 轮子只到 cp311，Jetson 的 Python 3.10
+#   只能用 1.23.2。它跑 yolov8n 640 大约 25~40 ms/帧（Orin NX 8 核）。
+onnxruntime==1.23.2
+#
+# —— 想在 Jetson 上用 GPU 跑识别，换装 NVIDIA 的专用轮子（含 sm_87 内核）——
+#   PyPI 上通用的 onnxruntime-gpu aarch64 包不含 sm_87，装了会报
+#   "no kernel image is available for execution on the device"。
+#   正确做法（JetPack 6 / CUDA 12.6）：
+#     pip install onnxruntime-gpu --index-url https://pypi.jetson-ai-lab.io/jp6/cu126
+#   装完先验证：python -c "import onnxruntime as o; print(o.get_available_providers())"
+#   必须看到 CUDAExecutionProvider，否则别在设置页选 CUDA。
+#   另外要确认 cuDNN 已装：sudo apt install libcudnn9-cuda-12
+#
+requests==2.34.2
+psutil==7.2.2
+paho-mqtt==2.2.0
+pyinstaller==6.22.2

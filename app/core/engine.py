@@ -172,6 +172,22 @@ class Engine:
             elif bench > 45 and "Dml" in str(d.providers):
                 self._log(f"推理偏慢（{bench:.0f} ms/帧），可能是显卡被别的程序占满，"
                           f"或落在核显上；可在系统设置里手动指定显卡", "warn")
+            # ARM64（Jetson）机器上把架构、统一内存、缺件一次说清，
+            # 现场没有 x86 那套 wmic/GPU 面板可看，日志是唯一线索。
+            try:
+                from . import archinfo as _ai
+                if _ai.IS_ARM64:
+                    self._log(f"运行平台：{_ai.summary()}", "info")
+                    _bin = None
+                    try:
+                        from ..config import vlm_bin_dir
+                        _bin = vlm_bin_dir()
+                    except Exception:
+                        pass
+                    for w in _ai.warnings(_bin):
+                        self._log(w, "warn")
+            except Exception:
+                pass
         else:
             self._log(f"AI 模型加载失败，降级为运动检测：{d.err}", "warn")
         return d

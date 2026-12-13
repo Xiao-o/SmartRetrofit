@@ -3,6 +3,12 @@
 **版本** v1.7.9　**适用系统** Ubuntu 22.04 / 24.04 LTS（x86_64，glibc ≥ 2.35）  
 **产物** `SmartRetrofit_1.7.9_ubuntu_x64_ai.tar.gz`
 
+> **跑在 NVIDIA Jetson / ARM64 上？** 看[《Jetson 部署手册》](SmartRetrofit_Jetson部署手册.md)。
+> v1.8.9 起同一份源码支持 aarch64：把 `requirements-linux.txt` 换成
+> `requirements-linux-arm64.txt`，`bash .build/build_linux.sh` 会自动产出
+> `..._ubuntu_arm64_ai.tar.gz`。Jetson 必须**在板子上**打包（GLIBC 基线不同），
+> 不要用 CI 出的 arm64 包。
+
 ---
 
 ## 目录

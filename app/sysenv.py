@@ -10,6 +10,7 @@ ShellExecuteW 提权、微软雅黑字体。Linux 侧用 pkill / pgrep、
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,13 @@ from typing import List, Optional, Sequence
 
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
+
+#: CPU 架构。ARM64（Jetson / 鲲鹏 / 树莓派 64 位）与 x86_64 的差别比
+#: Windows 和 Linux 的差别还大：没有 DirectML、GPU 只能走 NVIDIA 自己的
+#: onnxruntime-gpu 包、llama.cpp 的后端也要换一套安装包。
+MACHINE = (platform.machine() or "").lower()
+IS_ARM64 = MACHINE in ("aarch64", "arm64", "armv8l", "armv8b")
+IS_X64 = MACHINE in ("x86_64", "amd64", "x64")
 
 #: 创建子进程时不弹控制台窗口（Linux 无此概念，恒为 0）
 NO_WINDOW = 0x08000000 if IS_WIN else 0

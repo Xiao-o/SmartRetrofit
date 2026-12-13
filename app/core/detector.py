@@ -24,7 +24,11 @@ import cv2
 import numpy as np
 
 from ..config import CLASS_ZH, COCO_NAMES, DATA_DIR
+from ..sysenv import IS_ARM64 as _ARM64, IS_WIN as _WIN
 from .shapefilter import suppress
+
+#: DirectML 只在 Windows x86/x64 上存在（ARM64 Windows 也没有对应驱动）
+_HAS_DML = _WIN and not _ARM64
 
 
 @dataclass
@@ -158,6 +162,23 @@ DEVICE_CHOICES = [
 ]
 
 
+def device_choices() -> List[tuple]:
+    """按当前平台裁剪设备下拉项。
+
+    DirectML 是 Windows 专属，Linux/ARM64 上留这一项只会让人选了没反应；
+    Jetson 上"自动"实际就是 CUDA→CPU，文案也别再提独显。
+    """
+    from ..sysenv import IS_ARM64
+    out = []
+    for val, text in DEVICE_CHOICES:
+        if val == "dml" and not _HAS_DML:
+            continue
+        if val == "auto" and IS_ARM64:
+            text = "自动（优先 CUDA，无则 CPU）"
+        out.append((val, text))
+    return out
+
+
 def available_providers() -> List[str]:
     """当前 onnxruntime 支持的执行后端。
 
@@ -190,7 +211,7 @@ def resolve_providers(device: str) -> List[str]:
     显卡环境异常时都还能跑（不会因为换电脑直接不可用）。
     """
     avail = available_providers()
-    from ..sysenv import IS_WIN
+    from ..sysenv import IS_WIN, IS_ARM64
     want: List[str] = []
     d = (device or "auto").lower()
     if d == "cpu":
@@ -204,8 +225,10 @@ def resolve_providers(device: str) -> List[str]:
         # Linux 上它本来就不在 avail 里，留着不影响（会被过滤掉）。
         want = ["DmlExecutionProvider", "CUDAExecutionProvider",
                 "TensorrtExecutionProvider"]
-        if not IS_WIN:
-            want.append("OpenVINOExecutionProvider")   # Intel 核显/Arc 也能用上
+        if not IS_WIN and not IS_ARM64:
+            # OpenVINO 是 Intel 的 x86 后端，ARM64（Jetson/鲲鹏）上没有意义；
+            # ARM64 上唯一能用的加速后端是 NVIDIA 自己的 onnxruntime-gpu。
+            want.append("OpenVINOExecutionProvider")
     out = [p for p in want if p in avail]
     out.append("CPUExecutionProvider")
     return out
@@ -216,6 +239,35 @@ def device_label(providers: List[str]) -> str:
         if p != "CPUExecutionProvider":
             return PROVIDER_LABEL.get(p, p)
     return "CPU 处理器"
+
+
+def explain_session_error(e: Exception) -> str:
+    """把 onnxruntime 的英文异常翻成能直接照着做的中文。
+
+    这些错误在 Jetson 上特别容易遇到，且原文全是 C++ 库名，现场人员根本
+    看不懂"libcudnn.so.9: cannot open shared object file"是什么意思。
+    """
+    msg = str(e)
+    low = msg.lower()
+    if "libcudnn" in low:
+        ver = "9" if "libcudnn.so.9" in msg else ("8" if "libcudnn.so.8" in msg else "")
+        return (f"缺少 cuDNN 运行库（{msg.splitlines()[0][:80]}）。"
+                f"Jetson 上执行：sudo apt install libcudnn{ver + '-cuda-12' if ver else ''}；"
+                f"或按 JetPack 版本装 nvidia-cudnn。")
+    if "no kernel image is available" in low or "no kernel image" in low:
+        return ("显卡算力与 onnxruntime 不匹配：PyPI 上的通用 aarch64 CUDA 包不含 "
+                "Jetson Orin（sm_87）的内核，需改装 NVIDIA 的 Jetson 专用 wheel。")
+    if "cuda" in low and "device" in low and ("not found" in low or "no cuda" in low):
+        return (f"未找到可用的 CUDA 设备（{msg[:80]}）。"
+                "Jetson 上先跑 nvidia-smi 确认驱动正常，再确认装的是 NVIDIA 专用 "
+                "onnxruntime-gpu；都正常就用「CPU」模式。")
+    if "out of memory" in low or "bad_alloc" in low:
+        return ("显存/内存不足（Jetson 为统一内存，与系统共用）。"
+                "把检测帧率、路数或切片档位调低后再试。")
+    if ".so" in msg and ("cannot open shared object" in low or "no such file" in low):
+        return (f"缺少运行库：{msg.splitlines()[0][:100]}。"
+                "在 ARM64 上请按报错里的库名 apt install 对应包。")
+    return msg
 
 
 # ---------------------------------------------------------------- 显卡探测
@@ -517,7 +569,9 @@ class Detector:
             self.dml_device = devid
             attempts.append([("DmlExecutionProvider", {"device_id": devid})])
         if "CUDAExecutionProvider" in chain:
-            attempts.append(["CUDAExecutionProvider"])
+            # Jetson（ARM64）上 onnxruntime-gpu 是 NVIDIA 单独编的包，
+            # 会话必须显式指定 device_id=0，否则偶发报 "no CUDA device"。
+            attempts.append([("CUDAExecutionProvider", {"device_id": 0})])
         attempts.append(["CPUExecutionProvider"])
 
         last_err = ""
@@ -554,7 +608,7 @@ class Detector:
                 self.err = ""
                 break
             except Exception as e:
-                last_err = f"{e}"
+                last_err = explain_session_error(e)
                 # device_id 可能是缓存里过期的，换 0 号再试一次
                 if is_dml and self.gpu_device < 0:
                     try:

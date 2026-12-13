@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 在 Ubuntu 64 位上把本程序打包成可直接分发的目录 + tar.gz。
+# 在 Linux 上把本程序打包成可直接分发的目录 + tar.gz。
+# 支持 x86_64 与 aarch64（含 NVIDIA Jetson Orin 系列），架构由 uname -m 自动判定。
 #
 # 用法（在项目根目录）：
 #   bash .build/build_linux.sh            # 完整：缺 llama 运行时就自动拉一份
@@ -8,11 +9,21 @@
 #
 # 产物：
 #   dist_linux/SmartRetrofit/            运行目录（SmartRetrofit + _internal + models）
-#   dist/SmartRetrofit_v1.7.5_ubuntu_x64.tar.gz
+#   dist/SmartRetrofit_v1.7.5_ubuntu_x64.tar.gz（或 _ubuntu_arm64）
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
+
+# ---------------------------------------------------------------- 架构
+case "$(uname -m)" in
+  x86_64|amd64)          SUF="x64";   PYARCH="x86_64" ;;
+  aarch64|arm64|armv8*)  SUF="arm64"; PYARCH="aarch64" ;;
+  *) echo "✗ 不支持的架构：$(uname -m)（仅支持 x86_64 / aarch64）"; exit 1 ;;
+esac
+IS_JETSON=0
+if [ -f /etc/nv_tegra_release ] || [ -f /etc/nv_boot_control.conf ]; then IS_JETSON=1; fi
+
 APP_VER="$(python3 - <<'PY'
 import re, pathlib
 s = pathlib.Path('app/config.py').read_text(encoding='utf-8')
@@ -32,7 +43,8 @@ for a in "$@"; do
 done
 
 echo "=============================================="
-echo " SmartRetrofit $APP_VER  Ubuntu x64 打包"
+echo " SmartRetrofit $APP_VER  Linux $SUF 打包"
+[ "$IS_JETSON" = "1" ] && echo " 平台：NVIDIA Jetson（$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo Tegra)）"
 echo "=============================================="
 
 # ---------------------------------------------------------------- 1. 环境
@@ -41,10 +53,49 @@ PY="$(command -v python3 || true)"
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' \
   || { echo "✗ 需要 Python 3.9 以上，当前 $($PY -V)"; exit 1; }
 
+# ARM64 与 x86_64 的版本约束不同：PySide6 的 aarch64 wheel 到 6.8.0.2 还是
+# manylinux_2_31，6.9 起跳到 manylinux_2_39（= Ubuntu 24.04），
+# Jetson（Ubuntu 22.04，glibc 2.35）只能用 6.8.x。所以两套依赖分开维护。
+REQ="requirements-linux.txt"
+if [ "$SUF" = "arm64" ] && [ -f "requirements-linux-arm64.txt" ]; then
+  REQ="requirements-linux-arm64.txt"
+fi
+
 if ! "$PY" -c 'import PyInstaller' >/dev/null 2>&1; then
-  echo "→ 安装 PyInstaller 与依赖"
+  echo "→ 安装 PyInstaller 与依赖（$REQ）"
   "$PY" -m pip install --upgrade pip
-  "$PY" -m pip install -r requirements-linux.txt
+  "$PY" -m pip install -r "$REQ"
+fi
+
+# 关键库自检：aarch64 上 PySide6 / onnxruntime 的 wheel 版本与 glibc 强绑定，
+# 装错版本在这里就报清楚，别等 PyInstaller 打了 20 分钟才失败。
+if ! "$PY" - <<'PYCHK'
+import platform, subprocess, sys
+ok = True
+try:
+    import PySide6
+    print(f"   PySide6 {PySide6.__version__}")
+except Exception as e:
+    ok = False
+    print(f"   ✗ PySide6 不可用：{e}")
+    if platform.machine() in ("aarch64", "arm64"):
+        print("     ARM64 请用 6.8.0.2（Ubuntu 22.04/Jetson）或 6.9+（Ubuntu 24.04）")
+try:
+    import onnxruntime as ort
+    print(f"   onnxruntime {ort.__version__}  providers={ort.get_available_providers()}")
+except Exception as e:
+    ok = False
+    print(f"   ✗ onnxruntime 不可用：{e}")
+try:
+    gl = subprocess.run(["ldd", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
+    print(f"   {gl.strip()}")
+except Exception:
+    pass
+sys.exit(0 if ok else 1)
+PYCHK
+then
+  echo "✗ 依赖不完整，先 pip install -r $REQ"
+  exit 1
 fi
 
 # Qt 在 Linux 上跑起来还依赖一批系统库，缺了会报 "could not load the Qt platform plugin xcb"
@@ -68,7 +119,7 @@ if [ "$WITH_AI" = "1" ]; then
   if [ -x "models/vlm/bin/llama-server" ]; then
     echo "→ 已有 Linux 版 llama-server，跳过下载"
   elif [ "$FETCH" = "1" ]; then
-    bash .build/fetch_llama_linux.sh cpu || {
+    bash .build/fetch_llama_linux.sh "${SR_LLAMA_VARIANT:-cpu}" || {
       echo "⚠ 拉取 llama.cpp 失败：本次产物不含 AI 值班员后端（识别/推送不受影响）"
       WITH_AI=0
     }
@@ -99,7 +150,8 @@ fi
 # VLM 权重体积 3.5 GB，不进 tar，现场由向导下载或人工拷贝
 mkdir -p "$OUT/models/vlm"
 
-for f in 使用手册.md 启动说明.txt 模型说明.md 监控告警客户端.apk SmartRetrofit_Ubuntu部署手册.md; do
+for f in 使用手册.md 启动说明.txt 模型说明.md 监控告警客户端.apk \
+         SmartRetrofit_Ubuntu部署手册.md SmartRetrofit_Jetson部署手册.md; do
   [ -f "$f" ] && cp -f "$f" "$OUT/" || true
 done
 [ -f ".build/linux/开放防火墙端口.sh" ] && cp -f ".build/linux/开放防火墙端口.sh" "$OUT/" && chmod 755 "$OUT/开放防火墙端口.sh"
@@ -123,7 +175,7 @@ find "$OUT/_internal/models/vlm/bin" -maxdepth 1 -name 'lib*.so*' -exec chmod 64
 # ---------------------------------------------------------------- 5. 打 tar
 echo "→ 打压缩包"
 mkdir -p dist
-TAR="dist/SmartRetrofit_${APP_VER}_ubuntu_x64"
+TAR="dist/SmartRetrofit_${APP_VER}_ubuntu_${SUF}"
 if [ "$WITH_AI" = "1" ]; then TAR="${TAR}_ai"; fi
 tar -C dist_linux -czf "${TAR}.tar.gz" SmartRetrofit 2>/dev/null || \
   tar -C dist_linux --exclude='models/vlm/*.gguf' -czf "${TAR}.tar.gz" SmartRetrofit
@@ -152,11 +204,14 @@ SIZE="$(du -sh "$OUT" | cut -f1)"
 TARSIZE="$(du -h "${TAR}.tar.gz" | cut -f1)"
 echo ""
 echo "=============================================="
-echo " ✓ 完成"
+echo " ✓ 完成（Linux $SUF）"
 echo "   运行目录  $OUT  ($SIZE)"
 echo "   压缩包    ${TAR}.tar.gz  ($TARSIZE)"
 echo "   AI 后端   $([ -x "$OUT/models/vlm/bin/llama-server" ] && echo 已包含 || echo 未包含)"
 echo "   冒烟结果  $([ "${SMOKE_OK:-0}" = "1" ] && echo 通过 || echo 失败，见上方日志)"
+if [ "$IS_JETSON" = "1" ]; then
+  echo "   Jetson    llama-server 后端：$( (cd "$OUT/models/vlm/bin" 2>/dev/null && ls libggml-*.so* 2>/dev/null | tr '\n' ' ') || echo 无)"
+fi
 echo ""
 echo " 目标机器首次运行："
 echo "   tar -xzf $(basename "${TAR}").tar.gz && cd SmartRetrofit && ./SmartRetrofit.sh"

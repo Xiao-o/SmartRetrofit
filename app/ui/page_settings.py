@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDou
 
 from ..config import (APP_VER, CLASS_ZH, COCO_NAMES, DATA_DIR, app_dir, list_models,
                       resolve_model, save_config, set_store_root, storage_root)
-from ..core.detector import DEVICE_CHOICES, PROVIDER_LABEL, available_providers, gpu_names
+from ..core.detector import PROVIDER_LABEL, available_providers, device_choices, gpu_names
 from . import theme
 from .theme import C
 
@@ -173,7 +173,7 @@ class SettingsPage(QWidget):
         self.lbl_model_state.setStyleSheet(f"color:{C['dim']};font-size:11px;")
         self.cmb_device = QComboBox()
         self.cmb_device.setMinimumWidth(190)
-        for val, text in DEVICE_CHOICES:
+        for val, text in device_choices():
             self.cmb_device.addItem(text, val)
         self.cmb_device.setToolTip("自动 = 有独显就用独显（DirectML），没有则回退 CPU；\n"
                                    "切换后点「重新加载」立即生效，无需重启程序")

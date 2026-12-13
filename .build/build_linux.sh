@@ -186,7 +186,10 @@ echo "→ 打压缩包"
 mkdir -p dist
 TAR="dist/SmartRetrofit_${APP_VER}_ubuntu_${SUF}"
 # 树莓派单独命名，免得和 Jetson/鲲鹏那份 ubuntu_arm64 混在一起（glibc 基线不同）
-[ "$IS_PI" = "1" ] && TAR="dist/SmartRetrofit_${APP_VER}_raspi_${SUF}"
+# 注意：不能写成 `[ cond ] && var=...`，set -e 下条件为假会让整个脚本退出
+if [ "$IS_PI" = "1" ]; then
+  TAR="dist/SmartRetrofit_${APP_VER}_raspi_${SUF}"
+fi
 if [ "$WITH_AI" = "1" ]; then TAR="${TAR}_ai"; fi
 tar -C dist_linux -czf "${TAR}.tar.gz" SmartRetrofit 2>/dev/null || \
   tar -C dist_linux --exclude='models/vlm/*.gguf' -czf "${TAR}.tar.gz" SmartRetrofit

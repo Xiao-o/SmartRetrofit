@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS traffic(
   dev_name TEXT DEFAULT '',
   cls TEXT NOT NULL,
   n INTEGER DEFAULT 0,
-  PRIMARY KEY(ts, dev, cls)
+  dir TEXT DEFAULT '',
+  PRIMARY KEY(ts, dev, cls, dir)
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_events_sev ON events(severity);
@@ -133,6 +134,25 @@ class Store:
                               ("speed_calib", "TEXT DEFAULT ''")):
                 if dcols and name not in dcols:
                     self._conn.execute(f"ALTER TABLE devices ADD COLUMN {name} {ddl}")
+        except Exception:
+            pass
+        # v1.8：通行台账增加方向维度。旧表主键是 (ts,dev,cls)，无法放方向，
+        # 需整体重建（历史行 dir 补 ''，计数不受影响，只是老数据"不分方向"）。
+        try:
+            tcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(traffic)")}
+            if tcols and "dir" not in tcols:
+                self._conn.execute("ALTER TABLE traffic RENAME TO traffic_old")
+                self._conn.execute(
+                    "CREATE TABLE traffic("
+                    "ts INTEGER NOT NULL, dev INTEGER DEFAULT 0, dev_name TEXT DEFAULT '',"
+                    "cls TEXT NOT NULL, n INTEGER DEFAULT 0, dir TEXT DEFAULT '',"
+                    "PRIMARY KEY(ts, dev, cls, dir))")
+                self._conn.execute(
+                    "INSERT INTO traffic(ts,dev,dev_name,cls,n,dir) "
+                    "SELECT ts,dev,dev_name,cls,n,'' FROM traffic_old")
+                self._conn.execute("DROP TABLE traffic_old")
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_traffic_ts ON traffic(ts DESC)")
         except Exception:
             pass
         self._conn.commit()
@@ -353,10 +373,40 @@ class Store:
     def bump_traffic(self, bucket: int, dev: int, dev_name: str, cls: str,
                      n: int = 1) -> None:
         """往某个分钟桶里累加计数（同一目标只会在出现时记一次）。"""
-        self.x("INSERT INTO traffic(ts,dev,dev_name,cls,n) VALUES(?,?,?,?,?) "
-               "ON CONFLICT(ts,dev,cls) DO UPDATE SET n=n+excluded.n, "
+        self.x("INSERT INTO traffic(ts,dev,dev_name,cls,n,dir) VALUES(?,?,?,?,?,'') "
+               "ON CONFLICT(ts,dev,cls,dir) DO UPDATE SET n=n+excluded.n, "
                "dev_name=excluded.dev_name",
                (int(bucket), int(dev), dev_name or "", str(cls), int(n)))
+
+    def bump_traffic_dir(self, bucket: int, dev: int, dev_name: str, cls: str,
+                         direction: str = "in", n: int = 1) -> None:
+        """带方向的通行计数（v1.8）。direction: 'in' / 'out'。
+
+        方向作为一个独立维度写进台账，因此按 (ts,dev,cls,dir) 去重；
+        dir='' 的老数据仍走原 bump_traffic，互不干扰。
+        """
+        d = str(direction or "in")
+        self.x("INSERT INTO traffic(ts,dev,dev_name,cls,n,dir) VALUES(?,?,?,?,?,?) "
+               "ON CONFLICT(ts,dev,cls,dir) DO UPDATE SET n=n+excluded.n, "
+               "dev_name=excluded.dev_name",
+               (int(bucket), int(dev), dev_name or "", str(cls), int(n), d))
+
+    def traffic_dir(self, t0: float, t1: float, dev: int = 0) -> Dict[str, Dict[str, int]]:
+        """统计 [t0,t1) 内每类别、每方向（in/out）的通行数。"""
+        sql = ("SELECT cls, dir, SUM(n) n FROM traffic "
+               "WHERE ts>=? AND ts<?")
+        args: list = [int(t0), int(t1)]
+        if dev:
+            sql += " AND dev=?"
+            args.append(int(dev))
+        sql += " GROUP BY cls, dir"
+        out: Dict[str, Dict[str, int]] = {}
+        for r in self.q(sql, tuple(args)):
+            c = r["cls"]
+            d = r["dir"] or "in"
+            out.setdefault(c, {"in": 0, "out": 0})
+            out[c][d] = int(r["n"] or 0)
+        return out
 
     def traffic(self, t0: float, t1: float, dev: int = 0) -> List[Dict[str, Any]]:
         """统计 [t0, t1) 内每类别、每点位的通行数。"""

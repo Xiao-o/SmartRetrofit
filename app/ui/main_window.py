@@ -34,8 +34,8 @@ NAV = [("monitor", "实时监控"), ("aivision", "AI 值班员"), ("ask", "智�
        ("rules", "规则策略"), ("events", "事件中心"), ("triggerlog", "触发日志"),
        ("settings", "系统设置")]
 
-#: 分组：在第几个导航项之前插入小标题（"监控" 从第一项开始，不插标题）
-NAV_GROUPS = {3: "管理", 7: "系统"}
+#: 分组小标题（已按需求移除，侧栏直接平铺菜单项，不再插"管理/系统"）
+NAV_GROUPS: dict = {}
 
 
 class MainWindow(QMainWindow):
@@ -164,10 +164,6 @@ class MainWindow(QMainWindow):
         self.pages: Dict[str, QWidget] = {}
         items = NAV
         for i, (key, text) in enumerate(items):
-            if i in NAV_GROUPS:
-                gl = QLabel(NAV_GROUPS[i])
-                gl.setObjectName("NavGroup")
-                sv.addWidget(gl)
             b = QPushButton(text)
             b.setObjectName("NavBtn")
             b.setCheckable(True)

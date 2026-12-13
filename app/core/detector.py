@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ import cv2
 import numpy as np
 
 from ..config import CLASS_ZH, COCO_NAMES, DATA_DIR
+from .shapefilter import suppress
 
 
 @dataclass
@@ -100,6 +102,45 @@ def _nms(boxes: np.ndarray, scores: np.ndarray, iou_thr: float) -> List[int]:
     return keep
 
 
+def _merge_det(base: List["Detection"], extra: List["Detection"],
+               iou_thr: float = 0.45) -> List["Detection"]:
+    """把切片补检结果并入整帧结果。
+
+    整帧结果框最完整（目标不会被切边），所以作为基准优先保留；
+    切片只补充"整帧没检出"的目标。与基准框重合（IoU 达标，或同类且中心
+    几乎重合）的切片框直接丢弃，避免同一辆车出现两个框。
+    """
+    if not extra:
+        return base
+    out = list(base)
+    for d in extra:
+        if not _is_dup_det(d, out, iou_thr):
+            out.append(d)
+    return out
+
+
+def _is_dup_det(d: "Detection", pool: List["Detection"], iou_thr: float) -> bool:
+    x1, y1, x2, y2 = d.xyxy
+    area = max(1.0, x2 - x1) * max(1.0, y2 - y1)
+    diag = math.hypot(x2 - x1, y2 - y1)
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    for o in pool:
+        if o.cls_id != d.cls_id:
+            continue
+        a1, b1, a2, b2 = o.xyxy
+        iw = min(x2, a2) - max(x1, a1)
+        ih = min(y2, b2) - max(y1, b1)
+        if iw > 0 and ih > 0:
+            inter = iw * ih
+            uni = area + max(1.0, a2 - a1) * max(1.0, b2 - b1) - inter
+            if inter / max(1e-9, uni) >= iou_thr:
+                return True
+        odiag = math.hypot(a2 - a1, b2 - b1)
+        if math.hypot(cx - (a1 + a2) / 2.0, cy - (b1 + b2) / 2.0) < min(diag, odiag) * 0.45:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------- 推理后端
 PROVIDER_LABEL = {
     "DmlExecutionProvider": "独立显卡 DirectML",
@@ -118,10 +159,26 @@ DEVICE_CHOICES = [
 
 
 def available_providers() -> List[str]:
-    """当前 onnxruntime 支持的执行后端。"""
+    """当前 onnxruntime 支持的执行后端。
+
+    打包成 onedir exe 后，onnxruntime 的 provider DLL（DirectML.dll 等）在
+    ``_internal/onnxruntime/capi`` 下，靠 ``os.add_dll_directory`` 加载。
+    偶发情况下（首次加载、杀软扫描、驱动忙）DirectML 会静默加载失败，导致
+    ``get_available_providers()`` 只返回 CPU。这里做一次快速重试，避免把
+    偶发失败固化成本会话永久回退 CPU。
+    """
     try:
         import onnxruntime as ort
-        return [str(p) for p in ort.get_available_providers()]
+        for _ in range(3):
+            provs = [str(p) for p in ort.get_available_providers()]
+            if any(p != "CPUExecutionProvider" for p in provs):
+                return provs
+            # 只返回 CPU：可能是 DML DLL 还没加载好，主动 import 一次再试
+            try:
+                from onnxruntime.capi import _pybind_state  # noqa: F401
+            except Exception:
+                pass
+        return provs
     except Exception:
         return []
 
@@ -402,7 +459,8 @@ class Detector:
 
     def __init__(self, model_path: str, conf: float = 0.35, iou: float = 0.45,
                  imgsz: int = 640, threads: int = 4, classes: Optional[List[str]] = None,
-                 device: str = "auto", gpu_device: int = -1):
+                 device: str = "auto", gpu_device: int = -1, tiling: str = "auto",
+                 pole_filter: str = "normal"):
         self.model_path = model_path
         self.model_name = Path(model_path).name
         self.conf = float(conf)
@@ -410,6 +468,18 @@ class Detector:
         self.imgsz = int(imgsz)
         self.threads = int(threads)
         self.classes = set(classes or [])
+        # 切片推理：高分辨率画面（1080P/4K）整帧缩到 imgsz 后小目标只剩十几像素，
+        # 远处车辆/行人就会漏检。按分辨率把画面切成带重叠的小块分别推理再合并，
+        # 等效于把远处目标"放大"到网络看得清的尺寸。auto=按分辨率与后端自动决定。
+        self.tiling = str(tiling or "auto").lower()
+        self.tiles = 1                                          # 上一次实际用的切片块数
+        self.tile_grid = (1, 1)
+        # 立柱误检抑制：红白隔离柱/水泥墩常被识别成人（置信度 0.3~0.5）。
+        # off=关闭；normal=只抑制红白条纹柱与极端长宽的细条；
+        # strict=额外抑制单色隔离墩（误杀风险略高，画面里有大量水泥柱时再开）。
+        self.pole_filter = str(pole_filter or "normal").lower()
+        self.pole_dropped = 0                                   # 累计抑制的立柱误检数
+        self.pole_note = ""                                     # 最近一次抑制原因
         self.names: List[str] = list(COCO_NAMES)
         self.device = (device or "auto").lower()
         self.gpu_device = int(gpu_device if gpu_device is not None else -1)
@@ -541,6 +611,8 @@ class Detector:
             "classes": len(self.names),
             "conf": self.conf,
             "iou": self.iou,
+            "tiling": self.tiling,
+            "tiles": self.tiles,
             "err": self.err,
             "device": self.device,
             "device_label": device_label(self.providers),
@@ -552,6 +624,9 @@ class Detector:
             "provider_note": self.provider_note,
             "ms": round(self.ms, 1),
             "bench_ms": round(getattr(self, "bench_ms", 0.0), 1),
+            "pole_filter": self.pole_filter,
+            "pole_dropped": self.pole_dropped,
+            "pole_note": self.pole_note,
         }
 
     def benchmark(self, n: int = 8) -> float:
@@ -583,20 +658,108 @@ class Detector:
     def infer(self, frame: np.ndarray) -> List[Detection]:
         if self.mode == "yolo" and self._sess is not None:
             try:
-                return self._infer_yolo(frame)
+                dets = self._infer_yolo(frame)
+                return self._drop_poles(frame, dets)
             except Exception as e:
                 self.err = f"infer: {e}"
                 return []
         return self._infer_motion(frame)
 
+    def _drop_poles(self, frame: np.ndarray, dets: List[Detection]) -> List[Detection]:
+        """剔除"红白隔离柱 / 水泥墩"被识别成人的误检（形似竖条的静止物）。"""
+        if not dets or self.pole_filter in ("", "off", "none", "0", "false"):
+            return dets
+
+        def _on_drop(d: Detection, why: str) -> None:
+            self.pole_dropped += 1
+            self.pole_note = f"{d.cls_name} {d.conf:.0%} {why}"
+
+        try:
+            return suppress(frame, dets, self.pole_filter, on_drop=_on_drop)
+        except Exception as e:
+            self.err = f"pole: {e}"
+            return dets
+
     def _infer_yolo(self, frame: np.ndarray) -> List[Detection]:
+        """对外入口：整帧推理 + （高分辨率时）切片补检小目标。"""
         import time as _t
-        img, r, dx, dy = _letterbox(frame, self.imgsz)
-        blob = img[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
         t0 = _t.perf_counter()
-        out = self._sess.run(None, {self._input: np.ascontiguousarray(blob)})[0]
+        dets = self._infer_yolo_frame(frame)
+        nx, ny = self._tile_grid(frame.shape[1], frame.shape[0])
+        self.tile_grid = (nx, ny)
+        self.tiles = nx * ny
+        if nx > 1 or ny > 1:
+            try:
+                dets = self._merge_tiles(frame, dets, nx, ny)
+            except Exception as e:
+                self.err = f"tile: {e}"
         dt = (_t.perf_counter() - t0) * 1000.0
         self.ms = dt if self.ms <= 0 else (self.ms * 0.8 + dt * 0.2)
+        return dets
+
+    def _tile_grid(self, w: int, h: int) -> Tuple[int, int]:
+        """按画面尺寸与后端决定切片网格；返回 (1,1) 表示不切片。"""
+        if self.mode != "yolo":
+            return 1, 1
+        t = self.tiling
+        if t in ("", "off", "none", "0", "false"):
+            return 1, 1
+        if t in ("auto", "on", "true", "1"):
+            # CPU 上每块都是一次完整前向（数百毫秒），切片会让画面严重卡顿
+            if not self._is_gpu():
+                return 1, 1
+            if max(w, h) < 1280:
+                return 1, 1
+            # 目标：每块缩到 imgsz 时比例接近 1（每块边长约 1.2×imgsz），
+            # 这样远处的小车/行人在网络眼里被"放大"回可辨认的尺寸。
+            step = max(320.0, self.imgsz * 1.2)
+            nx = min(3, max(1, int(math.ceil(w / step))))
+            ny = min(3, max(1, int(math.ceil(h / step))))
+            if nx * ny > 6:
+                ny = max(1, 6 // nx)
+            return nx, ny
+        try:
+            a, b = str(t).replace("×", "x").split("x")
+            return (max(1, min(4, int(a))), max(1, min(4, int(b))))
+        except Exception:
+            return 1, 1
+
+    def _is_gpu(self) -> bool:
+        return bool(self.providers) and self.providers[0] != "CPUExecutionProvider"
+
+    def _merge_tiles(self, frame: np.ndarray, base: List[Detection],
+                     nx: int, ny: int, overlap: float = 0.2) -> List[Detection]:
+        """切片推理并把结果合并进整帧结果。
+
+        整帧结果作为基准保留（框完整、无缝），切片只补充"整帧没检出"的小目标。
+        与基准框明显重叠的切片框直接丢弃，避免同一目标出现两个框。
+        """
+        H, W = frame.shape[:2]
+        tw, th = W / float(nx), H / float(ny)
+        ox, oy = tw * overlap, th * overlap
+        extra: List[Detection] = []
+        for iy in range(ny):
+            for ix in range(nx):
+                x0 = max(0, int(round(ix * tw - ox)))
+                y0 = max(0, int(round(iy * th - oy)))
+                x1 = min(W, int(round((ix + 1) * tw + ox)))
+                y1 = min(H, int(round((iy + 1) * th + oy)))
+                sub = frame[y0:y1, x0:x1]
+                if sub.shape[0] < 48 or sub.shape[1] < 48:
+                    continue
+                for d in self._infer_yolo_frame(sub):
+                    a, b, c, e = d.xyxy
+                    extra.append(Detection(d.cls_id, d.cls_name, d.conf,
+                                           (a + x0, b + y0, c + x0, e + y0)))
+        if not extra:
+            return base
+        return _merge_det(base, extra, iou_thr=0.45)
+
+    def _infer_yolo_frame(self, frame: np.ndarray) -> List[Detection]:
+        """单次推理：letterbox → 网络 → NMS → 坐标反算回本帧尺寸。"""
+        img, r, dx, dy = _letterbox(frame, self.imgsz)
+        blob = img[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+        out = self._sess.run(None, {self._input: np.ascontiguousarray(blob)})[0]
         if out.ndim == 3:
             pred = out[0]
         else:

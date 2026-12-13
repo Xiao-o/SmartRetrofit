@@ -36,16 +36,26 @@ def _iou(a: Sequence[float], b: Sequence[float]) -> float:
 
 @dataclass
 class Calib:
-    """一条通道的测速标定。y1/y2 是画面像素坐标（0=顶部）。"""
+    """一条通道的测速标定。y1/y2（或 x1/x2）是画面像素坐标。
+
+    ``axis`` 决定线是水平还是竖直：
+    - 'y'（默认）：两条水平线，车从 L1 驶向 L2（上下方向），用 y1/y2；
+    - 'x'：两条竖直线，车横穿（左右方向），用 x1/x2。
+    """
     on: int = 0
     y1: float = 0.0
     y2: float = 0.0
     meters: float = 10.0        # 两条线之间的真实距离
     limit: float = 0.0          # 限速 km/h，0 = 不判超速
+    axis: str = "y"             # 'y' 上下（水平线）/'x' 左右（竖直线）
 
     @property
     def valid(self) -> bool:
-        return bool(self.on) and self.meters > 0 and abs(self.y2 - self.y1) >= 8
+        if not self.on or self.meters <= 0:
+            return False
+        if self.axis == "x":
+            return abs(self.y2 - self.y1) >= 8   # x1/x2 复用到 y1/y2 存储
+        return abs(self.y2 - self.y1) >= 8
 
     @property
     def y_top(self) -> float:
@@ -58,7 +68,7 @@ class Calib:
     def to_dict(self) -> dict:
         return {"on": int(self.on), "y1": round(float(self.y1), 1),
                 "y2": round(float(self.y2), 1), "meters": float(self.meters),
-                "limit": float(self.limit)}
+                "limit": float(self.limit), "axis": self.axis}
 
     @classmethod
     def from_any(cls, v) -> "Calib":
@@ -72,7 +82,8 @@ class Calib:
             v = {}
         return cls(on=int(v.get("on", 0) or 0), y1=float(v.get("y1", 0) or 0),
                    y2=float(v.get("y2", 0) or 0), meters=float(v.get("meters", 10) or 10),
-                   limit=float(v.get("limit", 0) or 0))
+                   limit=float(v.get("limit", 0) or 0),
+                   axis=str(v.get("axis") or "y"))
 
 
 @dataclass
@@ -105,7 +116,8 @@ class SpeedTracker:
             for d in dets:
                 d.speed = 0.0
             return
-        Y1, Y2 = self.calib.y1, self.calib.y2
+        L1, L2 = self.calib.y1, self.calib.y2
+        horizontal = (self.calib.axis != "x")   # axis='y' 用水平线 + 车底 y；'x' 用竖直线 + 中心 x
         vehs = [d for d in dets if d.cls_name in VEHICLE_CLASSES]
         used = set()
         results: List[Tuple[int, float]] = []
@@ -122,19 +134,50 @@ class SpeedTracker:
             used.add(tid)
             tr.box = box
             tr.last = now
-            cy = (box[1] + box[3]) / 2.0 + (box[3] - box[1]) * 0.5   # 车底
-            cy = min(box[3], max(box[1], cy))
+            if horizontal:
+                # 车底 = 框底边 y（接触地面，透视下最接近真实位置）
+                cy = box[3]
+            else:
+                # 竖直线（横穿）：用车中心 x 跨线
+                cy = (box[0] + box[2]) / 2.0
             # 记录轨迹（只保留最近 40 个点，够算跨线）
             tr.hist.append((now, cy))
             if len(tr.hist) > 40:
                 del tr.hist[:-40]
-            # 检测两条线的跨越时刻
-            if len(tr.hist) >= 2:
-                (t0, y0), (t1, y1) = tr.hist[-2], tr.hist[-1]
-                for line, attr in ((Y1, "t1"), (Y2, "t2")):
-                    if getattr(tr, attr) is None and (y0 - line) * (y1 - line) <= 0 and y1 != y0:
-                        tc = t0 + (t1 - t0) * (line - y0) / (y1 - y0)
-                        setattr(tr, attr, tc)
+            # 检测两条线的跨越时刻：用跨线前后多个采样点做最小二乘直线拟合，
+            # 求过线时刻，比单用相邻两点线性插值更抗噪、更准。
+            if len(tr.hist) >= 4:
+                for line, attr in ((L1, "t1"), (L2, "t2")):
+                    if getattr(tr, attr) is not None:
+                        continue
+                    # 找跨线点对：上一帧在线一侧、这一帧在另一侧
+                    crossed = None
+                    for k in range(1, len(tr.hist)):
+                        (t0, y0), (t1, y1) = tr.hist[k - 1], tr.hist[k]
+                        if (y0 - line) * (y1 - line) <= 0 and y1 != y0:
+                            crossed = k
+                            break
+                    if crossed is None:
+                        continue
+                    # 取跨线点前后各 2 个采样点，最小二乘拟合 y = a*t + b
+                    lo = max(0, crossed - 2)
+                    hi = min(len(tr.hist), crossed + 3)
+                    pts = tr.hist[lo:hi]
+                    ts = [p[0] for p in pts]
+                    ys = [p[1] for p in pts]
+                    n = len(pts)
+                    st_ = sum(ts); sy = sum(ys)
+                    stt = sum(t * t for t in ts)
+                    sty = sum(t * y for t, y in pts)
+                    den = n * stt - st_ * st_
+                    if abs(den) < 1e-9:
+                        continue
+                    a = (n * sty - st_ * sy) / den      # 斜率 dy/dt
+                    b = (sy - a * st_) / n              # 截距
+                    if abs(a) < 1e-9:
+                        continue
+                    tc = (line - b) / a                 # 过线时刻
+                    setattr(tr, attr, tc)
             if tr.t1 is not None and tr.t2 is not None and tr.speed <= 0:
                 dt = abs(tr.t2 - tr.t1)
                 if 0.05 <= dt <= 8.0:

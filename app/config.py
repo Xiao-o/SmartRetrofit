@@ -141,7 +141,7 @@ DB_PATH = DATA_DIR / "camsys.db"
 CFG_PATH = DATA_DIR / "config.json"
 
 APP_NAME = "老旧监控智能化改造平台"
-APP_VER = "1.7.9"
+APP_VER = "1.8.8"
 
 VLM_DIR_NAME = "vlm"
 
@@ -224,6 +224,13 @@ DEFAULT_CONFIG = {
         "max_fps": 5,
         "threads": 4,
         "enabled_classes": [],
+        # v1.8：检测框平滑（消除"框拖后/跟不住"），只影响显示，不改计数
+        "smooth": True,
+        # v1.9：切片推理。auto=高分辨率画面自动切块补检远处小目标（仅显卡后端启用）
+        "tiling": "auto",
+        # v1.8.8：立柱误检抑制。normal=抑制红白隔离柱/极端细条被识别成人；
+        # strict=额外抑制水泥/金属单色隔离墩；off=关闭
+        "pole_filter": "normal",
     },
     "plate": {
         "enabled": True,
@@ -283,6 +290,8 @@ DEFAULT_CONFIG = {
         "llm": True,
         "max_tokens": 200,
         "timeout": 90,
+        # v1.8.1：通行方向判定轴 y（上下）/ x（左右）/ auto（取位移较大者）
+        "dir_axis": "auto",
     },
     "ui": {
         "theme": "dark",          # light / dark / system

@@ -198,13 +198,17 @@ class AiVisionPage(QWidget):
         sp.setSizes([560, 380])
         lay.addWidget(sp, 1)
 
-        # 刷新定时器：画面 + 状态
+        # 刷新定时器：画面用高频（60ms，与监控页一致，视频才不卡），
+        # 状态/字幕用低频（500ms），避免每帧都跑探针和 ai.status()。
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self._tick)
-        self.timer.start(280)
+        self.timer.timeout.connect(self._tick_status)
+        self.timer.start(500)
+        self._vid_timer = QTimer(self)
+        self._vid_timer.timeout.connect(self._tick_video)
+        self._vid_timer.start(60)
         self._reload_dev()
         self._sync_mode_box()
-        self._tick()
+        self._tick_status()
 
     # ---------------------------------------------------------------- 设备
     def _reload_dev(self) -> None:
@@ -358,6 +362,11 @@ class AiVisionPage(QWidget):
         return self._probe_cache
 
     def _tick(self) -> None:
+        """兼容旧调用：状态 + 画面一起刷一次。"""
+        self._tick_status()
+        self._tick_video()
+
+    def _tick_status(self) -> None:
         eng = self.engine
         ai = getattr(eng, "ai", None)
         srv = getattr(eng, "vlm_server", None)
@@ -401,17 +410,19 @@ class AiVisionPage(QWidget):
             else:
                 self.btn_ai.setText("停止 AI" if ai.running else "启动 AI")
 
-        # 画面
+    def _tick_video(self) -> None:
+        """只刷新视频画面（60ms），状态/字幕交给 _tick_status（500ms）。"""
         did = self._cur_dev()
-        if did:
-            stm = eng.streams.get(did)
-            if stm is not None:
-                self.tile.bind(did, stm.name or self.cb_dev.currentText())
-                self.tile.feed(stm.frame, stm.get_dets(), stm.status,
-                               getattr(stm, "fps", 0) or 0,
-                               getattr(stm, "error", "") or "")
-            else:
-                self.tile.feed(None, [], "idle", 0.0, "该通道未在拉流")
+        if not did:
+            return
+        stm = self.engine.streams.get(did)
+        if stm is not None:
+            self.tile.bind(did, stm.name or self.cb_dev.currentText())
+            self.tile.feed(stm.frame, stm.get_dets(), stm.status,
+                           getattr(stm, "fps", 0) or 0,
+                           getattr(stm, "error", "") or "")
+        else:
+            self.tile.feed(None, [], "idle", 0.0, "该通道未在拉流")
 
     # ---------------------------------------------------------------- 字幕
     def _fmt(self, rec: dict) -> str:

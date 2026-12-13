@@ -30,6 +30,8 @@ class VideoTile(QFrame):
     """单个视频格：画面 + 检测框 + OSD。"""
 
     doubleClicked = Signal(int)
+    #: 滚轮：-1 上一路 / +1 下一路（单画面切通道、分屏翻页都由页面决定）
+    wheeled = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -40,12 +42,17 @@ class VideoTile(QFrame):
         self.dev_id = 0
         self.title = ""
         self._img: Optional[QImage] = None
+        # 检测框坐标是"原始帧"坐标（4K 源就是 3840×2160），而 _img 已被降采样到
+        # 显示尺寸。绘制时必须按原始帧尺寸换算，否则框会被放大/偏移到右下角。
+        self._src_w = 0
+        self._src_h = 0
         self._dets: List = []
         self._status = "idle"
         self._fps = 0.0
         self._error = ""
         self._alarm_set: set = set()
         self._speed_lines: tuple = ()
+        self._speed_axis: str = "y"
         self._flash_until = 0.0
         self._flash_sev = "critical"
         self._hover = False
@@ -58,6 +65,14 @@ class VideoTile(QFrame):
 
     def feed(self, arr: Optional[np.ndarray], dets: list, status: str, fps: float, error: str = "") -> None:
         if arr is not None:
+            # 记录原始帧尺寸：检测框用的是这个坐标系，降采样只影响显示
+            try:
+                self._src_h, self._src_w = arr.shape[:2]
+            except Exception:
+                self._src_w = self._src_h = 0
+            # 显示只需 tile 尺寸，先把大图降到目标大小再转 QImage，
+            # 避免 4K 原图每 60ms 全量拷贝+缩放，消除视频卡顿。
+            arr = self._downscale(arr)
             self._img = bgr_to_qimage(arr)
         self._dets = dets or []
         self._status = status
@@ -65,8 +80,25 @@ class VideoTile(QFrame):
         self._error = error
         self.update()
 
-    def set_speed_lines(self, y1=None, y2=None) -> None:
+    def _downscale(self, arr: np.ndarray) -> np.ndarray:
+        """把画面降到显示实际需要的尺寸（约 tile 大小上限），省 UI 线程开销。"""
+        try:
+            h, w = arr.shape[:2]
+            # 目标上限：单个 tile 一般不超过 960 宽；多路分屏时更小。
+            cap_w = max(320, min(1280, int(self.width() * 2) or 1280))
+            cap_h = max(240, min(720, int(self.height() * 2) or 720))
+            if w <= cap_w and h <= cap_h:
+                return arr
+            s = min(cap_w / w, cap_h / h)
+            nw, nh = max(1, int(w * s)), max(1, int(h * s))
+            import cv2
+            return cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_AREA)
+        except Exception:
+            return arr
+
+    def set_speed_lines(self, y1=None, y2=None, axis: str = "y") -> None:
         """显示测速标定线（现场调线时能直接看到位置）。"""
+        self._speed_axis = "x" if axis == "x" else "y"
         self._speed_lines = (float(y1), float(y2)) if (y1 and y2) else ()
 
     def set_alarm_classes(self, classes) -> None:
@@ -107,7 +139,9 @@ class VideoTile(QFrame):
     def _draw_boxes(self, p: QPainter, ir: QRectF) -> None:
         if not self._dets or self._img is None:
             return
-        iw, ih = self._img.width(), self._img.height()
+        # 一律用"原始帧"尺寸做坐标换算；降采样后的 _img 尺寸只决定显示分辨率
+        iw = self._src_w or self._img.width()
+        ih = self._src_h or self._img.height()
         sx, sy = ir.width() / iw, ir.height() / ih
         if self._speed_lines:
             pen = QPen(QColor("#ffd60a"), 1.2)
@@ -115,17 +149,40 @@ class VideoTile(QFrame):
             p.setPen(pen)
             f0 = QFont(self.font()); f0.setPixelSize(11)
             p.setFont(f0)
-            for i, yy in enumerate(self._speed_lines):
-                ly = ir.y() + float(yy) * sy
-                if ir.top() <= ly <= ir.bottom():
-                    p.drawLine(QPoint(int(ir.left()), int(ly)), QPoint(int(ir.right()), int(ly)))
-                    p.setPen(QColor("#ffd60a"))
-                    p.drawText(QPoint(int(ir.left()) + 6, int(ly) - 4), f"L{i + 1}")
-                    pen2 = QPen(QColor("#ffd60a"), 1.2)
-                    pen2.setStyle(Qt.DashLine)
-                    p.setPen(pen2)
+            for i, vv in enumerate(self._speed_lines):
+                if self._speed_axis == "x":
+                    lx = ir.x() + float(vv) * sx
+                    if ir.left() <= lx <= ir.right():
+                        p.drawLine(QPoint(int(lx), int(ir.top())), QPoint(int(lx), int(ir.bottom())))
+                        p.setPen(QColor("#ffd60a"))
+                        p.drawText(QPoint(int(lx) + 4, int(ir.top()) + 14), f"L{i + 1}")
+                else:
+                    ly = ir.y() + float(vv) * sy
+                    if ir.top() <= ly <= ir.bottom():
+                        p.drawLine(QPoint(int(ir.left()), int(ly)), QPoint(int(ir.right()), int(ly)))
+                        p.setPen(QColor("#ffd60a"))
+                        p.drawText(QPoint(int(ir.left()) + 6, int(ly) - 4), f"L{i + 1}")
+                pen2 = QPen(QColor("#ffd60a"), 1.2)
+                pen2.setStyle(Qt.DashLine)
+                p.setPen(pen2)
+        _now = time.time()
         for d in self._dets:
             x1, y1, x2, y2 = d.xyxy
+            # 帧间运动外推：检测 5~8fps、画面 12~25fps，两次检测之间框若静止，
+            # 目标继续走就会明显"框滞后"。按 显示时刻−检测时刻 × 速度 平移中心，
+            # 宽高保持不变（只平移，绝不缩放，避免框被压扁）。
+            vx, vy = getattr(d, "vel", None) or (0.0, 0.0)
+            ts = getattr(d, "ts", 0.0)
+            if ts and (vx or vy):
+                dt = min(0.6, max(0.0, _now - ts))
+                if dt > 0:
+                    bw = max(1.0, x2 - x1)
+                    mx, my = vx * dt, vy * dt
+                    sw = (bw * 1.2) / abs(mx) if abs(mx) > 1e-6 else 1e9
+                    sh = (bw * 1.2) / abs(my) if abs(my) > 1e-6 else 1e9
+                    k = min(1.0, sw, sh)          # 位移不超过约 1.2 个框宽，防跑飞
+                    mx, my = mx * k, my * k
+                    x1 += mx; x2 += mx; y1 += my; y2 += my
             # 该类别在本通道不参与报警 -> 灰色细框，便于操作员区分
             muted = bool(self._alarm_set) and d.cls_name not in self._alarm_set
             col = QColor("#7c8899" if muted else CLASS_COLOR.get(d.cls_name, "#00d4ff"))
@@ -233,6 +290,10 @@ class VideoTile(QFrame):
         self.doubleClicked.emit(self.dev_id)
         super().mouseDoubleClickEvent(e)
 
+    def wheelEvent(self, e):
+        self.wheeled.emit(-1 if e.angleDelta().y() > 0 else 1)
+        e.accept()
+
     def enterEvent(self, e):
         self._hover = True
         self.update()
@@ -334,6 +395,11 @@ class Toast(QFrame):
         if snap:
             try:
                 pm = QPixmap(snap)
+                if pm.isNull():
+                    # 中文/长路径下个别环境 QPixmap 直接读文件失败，退回按字节加载
+                    with open(snap, "rb") as _f:
+                        pm = QPixmap()
+                        pm.loadFromData(_f.read())
                 if not pm.isNull():
                     thumb.setPixmap(pm.scaled(104, 60, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
             except Exception:

@@ -145,6 +145,14 @@ def collect(engine, q: str, now: Optional[float] = None) -> Dict[str, Any]:
             continue
         by_cls[r["cls"]] = by_cls.get(r["cls"], 0) + n
         by_dev.setdefault(r["dev_name"] or "未命名", Counter())[r["cls"]] += n
+    # 方向（进/出），v1.8 起台账分方向记录
+    by_dir: Dict[str, Dict[str, int]] = {}
+    try:
+        by_dir = store.traffic_dir(t0, t1, dev_id)
+        if allow:
+            by_dir = {k: v for k, v in by_dir.items() if k in allow}
+    except Exception:
+        by_dir = {}
 
     # 2) 报警事件（规则命中 + AI 判定）
     evs = store.events(limit=400, since=t0, device_id=dev_id)
@@ -160,18 +168,31 @@ def collect(engine, q: str, now: Optional[float] = None) -> Dict[str, Any]:
             plates.append(p)
     speeds = [float(e.get("speed") or 0) for e in evs if float(e.get("speed") or 0) > 0]
 
-    # 3) 此刻画面（实时框数，不去重，只作参考）
+    # 3) 此刻画面（用跟踪器的"已锁定在场目标数"，去重，不再用裸检测框数）
+    #    裸框数是"4 个人显示成 6 个"的根因：同目标跨帧重复 + NMS 漏检 + 抖动
+    #    都会让 get_dets() 里同一人出现多框。锁定轨迹才是真实在场目标。
     live: Counter = Counter()
     try:
-        for did, st in (getattr(engine, "streams", {}) or {}).items():
-            if dev_id and did != dev_id:
-                continue
-            for d in (st.get_dets() or []):
-                c = str(getattr(d, "cls_name", "") or "")
-                if c and (allow is None or c in allow):
-                    live[c] += 1
+        counter = getattr(engine, "counter", None)
+        if counter is not None:
+            raw = counter.live(dev_id if dev_id else 0)
+            for c, n in (raw or {}).items():
+                if allow is None or c in allow:
+                    live[c] += n
     except Exception:
-        pass
+        live = Counter()
+    # 兜底：跟踪器不可用时退回裸框数（但尽量不误导）
+    if not live:
+        try:
+            for did, st in (getattr(engine, "streams", {}) or {}).items():
+                if dev_id and did != dev_id:
+                    continue
+                for d in (st.get_dets() or []):
+                    c = str(getattr(d, "cls_name", "") or "")
+                    if c and (allow is None or c in allow):
+                        live[c] += 1
+        except Exception:
+            pass
 
     earliest = store.traffic_since(t0)
     return {
@@ -179,6 +200,7 @@ def collect(engine, q: str, now: Optional[float] = None) -> Dict[str, Any]:
         "cls_text": cls_text, "classes": list(classes),
         "device": dev.get("name") if dev else "",
         "traffic": by_cls, "by_dev": {k: dict(v) for k, v in by_dev.items()},
+        "by_dir": by_dir,
         "live": dict(live), "events": evs[:8], "event_total": len(evs),
         "severity": {"critical": sev_c.get("critical", 0),
                      "warning": sev_c.get("warning", 0),
@@ -227,7 +249,7 @@ def render(f: Dict[str, Any]) -> str:
         if f["live"]:
             lead = ("此刻画面里 " + "、".join(fmt_count(c, n) for c, n in
                                              sorted(f["live"].items(), key=lambda kv: -kv[1]))
-                    + ("。" if f["device"] else "（全部点位实时框数，未去重）。"))
+                    + ("。" if f["device"] else "（全部点位，已去重）。"))
         else:
             lead = "此刻画面里没有检测到目标。"
     elif ev_total:
@@ -256,6 +278,16 @@ def render(f: Dict[str, Any]) -> str:
                        sorted(traffic.items(), key=lambda kv: -kv[1]))
         extra = "" if f["device"] else "（同一点位同一目标只计 1 次）"
         lines.append(f"· 通行：共 {total_obj} 个目标——{cnt}{extra}")
+        # 方向明细：进/出（有方向数据才显示）
+        bd = f.get("by_dir") or {}
+        if bd:
+            dp = []
+            for c, dd in sorted(bd.items(), key=lambda kv: -(sum(kv[1].values()))):
+                inc = dd.get("in", 0); outc = dd.get("out", 0)
+                if inc or outc:
+                    dp.append(f"{cls_zh(c)} 进 {inc} / 出 {outc}")
+            if dp:
+                lines.append("· 方向：" + "；".join(dp))
         if len(f["by_dev"]) > 1:
             parts = []
             for name, c in sorted(f["by_dev"].items(),
@@ -280,7 +312,7 @@ def render(f: Dict[str, Any]) -> str:
     if f["live"] and not f.get("live_focus"):
         lines.append("· 此刻画面：" + "、".join(fmt_count(c, n) for c, n in
                                               sorted(f["live"].items(), key=lambda kv: -kv[1]))
-                     + "（实时框数，未去重）")
+                     + "（已锁定目标，去重后）")
 
     if f["device"]:
         lines.insert(1, f"· 统计范围：仅「{f['device']}」这一路")

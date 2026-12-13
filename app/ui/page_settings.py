@@ -193,6 +193,9 @@ class SettingsPage(QWidget):
         self.sp_imgsz = QComboBox()
         self.sp_imgsz.addItems(["416", "512", "640", "800", "960"])
         self.sp_imgsz.setFixedWidth(80)
+        self.sp_imgsz.setToolTip("网络输入尺寸。ONNX 模型导出时尺寸已固定（常见 640），\n"
+                                 "这里选了别的值也不会生效，以「状态」里显示的输入为准。\n"
+                                 "远处小目标漏检时，请用下面的「高分辨率增强」而不是调大这一项。")
         r3 = QHBoxLayout()
         r3.addWidget(QLabel("置信度"))
         r3.addWidget(self.sp_conf)
@@ -207,6 +210,38 @@ class SettingsPage(QWidget):
         r4.addWidget(QLabel("输入尺寸"))
         r4.addWidget(self.sp_imgsz)
         r4.addStretch(1)
+        self.cmb_tiling = QComboBox()
+        self.cmb_tiling.addItem("自动（按分辨率切块）", "auto")
+        self.cmb_tiling.addItem("关闭（整帧）", "off")
+        self.cmb_tiling.addItem("2×2 块", "2x2")
+        self.cmb_tiling.addItem("3×2 块", "3x2")
+        self.cmb_tiling.addItem("3×3 块", "3x3")
+        self.cmb_tiling.setMinimumWidth(150)
+        self.cmb_tiling.setToolTip(
+            "高分辨率画面整帧缩到模型输入尺寸后，远处的小车/行人只剩十几像素，会漏检。\n"
+            "自动：画面宽≥1280 时把画面切成若干带重叠的小块分别检测再合并，\n"
+            "　　　远处小目标少漏一半以上（1920 宽约切 3×2）。\n"
+            "只有显卡后端生效；CPU 推理会自动退回整帧，避免画面卡顿。")
+        r5 = QHBoxLayout()
+        r5.addWidget(QLabel("高分辨率增强"))
+        r5.addWidget(self.cmb_tiling)
+        r5.addStretch(1)
+        self.cmb_pole = QComboBox()
+        self.cmb_pole.addItem("标准（推荐）", "normal")
+        self.cmb_pole.addItem("严格（含水泥墩）", "strict")
+        self.cmb_pole.addItem("关闭", "off")
+        self.cmb_pole.setMinimumWidth(150)
+        self.cmb_pole.setToolTip(
+            "路口红白隔离柱、道闸立柱常被误识别成「人员」（置信度 30%~50%）。\n"
+            "标准：抑制 红白/黄黑条纹柱 + 极端细长条 被当成人的误检；\n"
+            "严格：再额外抑制水泥/金属单色隔离墩（画面里立柱很多时用）；\n"
+            "关闭：保留全部原始结果。\n"
+            "判定只在「细且窄」的框上做，正常行人不受影响；\n"
+            "画面边缘只露出一半的人不会被误删。")
+        r6 = QHBoxLayout()
+        r6.addWidget(QLabel("立柱误检抑制"))
+        r6.addWidget(self.cmb_pole)
+        r6.addStretch(1)
         f3.addRow("模型", row_m)
         f3.addRow("计算设备", self.cmb_device)
         f3.addRow("显卡", self.cmb_gpu)
@@ -215,6 +250,8 @@ class SettingsPage(QWidget):
         f3.addRow("路径", self.ed_model)
         f3.addRow("", r3)
         f3.addRow("性能", r4)
+        f3.addRow("", r5)
+        f3.addRow("", r6)
         self.chk_all_cls = QCheckBox("模型支持的全部类别（全局不筛选）")
         self.chk_all_cls.setToolTip("这里是全局开关：决定模型输出哪些类别（类别越少越快）。\n"
                                     "具体某一路只对哪些类别报警，请在「设备管理 → 报警类别」里按路设置。")
@@ -434,9 +471,11 @@ class SettingsPage(QWidget):
         i = det.info()
         ms = i.get("bench_ms") or i.get("ms") or 0
         if i.get("mode") == "yolo":
+            tg = int(i.get("tiles") or 1)
             self.lbl_model_state.setText(
                 f"✔ 运行中：{i['name']}　类别 {i['classes']} · 输入 {i['imgsz']}px"
-                + (f" · 推理 {ms:.0f} ms/帧" if ms else ""))
+                + (f" · 推理 {ms:.0f} ms/帧" if ms else "")
+                + (f" · 切块 {tg} 块（小目标增强）" if tg > 1 else ""))
             note = i.get("provider_note") or ""
             used = i.get("device_label", "CPU 处理器")
             gname = i.get("gpu_name") or ""
@@ -565,6 +604,10 @@ class SettingsPage(QWidget):
         if self.sp_imgsz.findText(sz) < 0:
             self.sp_imgsz.addItem(sz)
         self.sp_imgsz.setCurrentText(sz)
+        ti = self.cmb_tiling.findData(str(d.get("tiling", "auto")).lower())
+        self.cmb_tiling.setCurrentIndex(ti if ti >= 0 else 0)
+        pf = self.cmb_pole.findData(str(d.get("pole_filter", "normal")).lower())
+        self.cmb_pole.setCurrentIndex(pf if pf >= 0 else 0)
         en = set(d.get("enabled_classes") or [])
         self.chk_all_cls.setChecked(not en)
         for k, cb in self.cls_boxes.items():
@@ -603,6 +646,8 @@ class SettingsPage(QWidget):
             "iou": round(self.sp_iou.value(), 3), "max_fps": self.sp_fps.value(),
             "threads": self.sp_threads.value(),
             "imgsz": int(self.sp_imgsz.currentText() or 640),
+            "tiling": self.cmb_tiling.currentData() or "auto",
+            "pole_filter": self.cmb_pole.currentData() or "normal",
             "enabled_classes": ([] if self.chk_all_cls.isChecked()
                                 else [k for k, cb in self.cls_boxes.items() if cb.isChecked()]),
         })

@@ -12,6 +12,8 @@ from urllib.parse import unquote, urlparse
 import cv2
 import numpy as np
 
+from .imgio import move_into, temp_clip_path
+
 # OpenCV 的 FFmpeg 后端通过环境变量控制；TCP 传输 + 超时，避免断流时线程卡死
 os.environ.setdefault(
     "OPENCV_FFMPEG_CAPTURE_OPTIONS",
@@ -312,6 +314,7 @@ class DeviceStream:
         self.seq: int = 0
         self.dets: List = []
         self.dets_ts: float = 0.0
+        self.raw_dets: List = []   # 未经平滑的原始检测框（供计数/静场复用，避免二次平滑）
         self.status = "idle"       # idle / connecting / online / offline / stopped
         self.error = ""
         self.fps = 0.0
@@ -322,6 +325,7 @@ class DeviceStream:
         self.record_until = 0.0
         self._writer = None
         self._clip_path = ""
+        self._clip_tmp = ""
 
         self._stop = False
         self._th: Optional[threading.Thread] = None
@@ -614,6 +618,16 @@ class DeviceStream:
             self.dets = dets
             self.dets_ts = time.time()
 
+    def set_raw_dets(self, dets: List) -> None:
+        with self.lock:
+            self.raw_dets = list(dets)
+
+    def get_raw_dets(self) -> List:
+        with self.lock:
+            if time.time() - self.dets_ts > 3.0:
+                return []
+            return list(self.raw_dets)
+
     def get_dets(self) -> List:
         with self.lock:
             if time.time() - self.dets_ts > 3.0:
@@ -635,8 +649,22 @@ class DeviceStream:
             self._clip_path = path
             w = max(320, self.width or 1280)
             h = max(240, self.height or 720)
+            # 4K 源直接录 4K 太吃 CPU，等比缩到 1080p 以内（仍是原比例，不变形）
+            sc = min(1.0, 1920.0 / w, 1080.0 / h)
+            if sc < 1.0:
+                w, h = int(w * sc), int(h * sc)
+            w -= w % 2
+            h -= h % 2
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            self._writer = cv2.VideoWriter(path, fourcc, fps, (w, h))
+            # 安装目录可能含中文，cv2.VideoWriter 打不开中文路径（只留几十字节空文件），
+            # 先写 %TEMP% 下的 ASCII 临时文件，关闭时再移到目标路径。
+            self._clip_tmp = temp_clip_path(path)
+            self._writer = cv2.VideoWriter(self._clip_tmp, fourcc, fps, (w, h))
+            if not self._writer.isOpened():
+                self._writer = None
+                self._clip_tmp = ""
+                self.error = "录像器打开失败（mp4v 编码不可用）"
+                return ""
             self.record_until = time.time() + max(2, seconds)
             return path
         except Exception as e:
@@ -655,9 +683,14 @@ class DeviceStream:
 
     def _close_writer(self) -> None:
         self.record_until = 0
+        tmp, dst = self._clip_tmp, self._clip_path
+        self._clip_tmp = ""
         if self._writer is not None:
             try:
                 self._writer.release()
             except Exception:
                 pass
             self._writer = None
+        # 录像写完：把 ASCII 临时文件移到最终（可能含中文的）路径
+        if tmp and dst:
+            move_into(tmp, dst)

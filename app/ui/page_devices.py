@@ -436,7 +436,7 @@ class DeviceDialog(QDialog):
         self.preview = QLabel()
         self.preview.setFixedHeight(112)
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setStyleSheet("background:#05070b; border:1px solid #232d3d; border-radius:6px;")
+        self.preview.setStyleSheet(f"background:{C['video_bg']}; border:1px solid {C['border']}; border-radius:6px;")
         lay.addWidget(self.preview)
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

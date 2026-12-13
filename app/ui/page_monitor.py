@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QTimer, Qt, Signal
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QInputDialog, QLabel, QMenu, QMessageBox, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
@@ -47,6 +47,11 @@ class MonitorPage(QWidget):
         self._fw_started = False
         self._fw_stop = False          # 换主题会重建页面，旧页要先让后台线程退出
         self._build()
+        # 单画面用 ← → 切通道（画面控件拿不到焦点，用应用级快捷键兜住）
+        for _key, _d in ((Qt.Key_Left, -1), (Qt.Key_Right, 1)):
+            _sc = QShortcut(QKeySequence(_key), self)
+            _sc.setContext(Qt.ApplicationShortcut)
+            _sc.activated.connect(lambda dd=_d: self._cycle_focus_global(dd))
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
         self._timer.start(60)
@@ -199,6 +204,7 @@ class MonitorPage(QWidget):
                 tile.setMinimumSize(mw, mh)
                 tile.bind(did, st.name if st else f"通道 {did}")
                 tile.doubleClicked.connect(self._zoom)
+                tile.wheeled.connect(self._on_tile_wheel)
                 tile.setContextMenuPolicy(Qt.CustomContextMenu)
                 tile.customContextMenuRequested.connect(
                     lambda _pos, _id=did: self._tile_menu(_id))
@@ -225,12 +231,19 @@ class MonitorPage(QWidget):
 
     def _sync_pager(self) -> None:
         pages = self._pages()
-        show = pages > 1
+        show = pages > 1 and self._cols > 1
         for w in (self.btn_prev, self.btn_next, self.lbl_page):
             w.setVisible(show)
         self.lbl_page.setText(f"{self._page + 1}/{pages}")
         self.btn_prev.setEnabled(self._page > 0)
         self.btn_next.setEnabled(self._page < pages - 1)
+        # 单画面提示怎么换通道（原来只有双击放大，没有切换入口）
+        if self._cols == 1:
+            self.lbl_legend.setText(
+                "滚轮 或 ← → 切换通道　·　双击还原分屏　·　右键改名、设置本路报警类别")
+        else:
+            self.lbl_legend.setText(
+                "双击放大 / 还原　·　右键改名、设置本路报警类别　·　滚轮切换页码")
 
     # ---------------------------------------------------------------- 交互
     def _on_layout_changed(self, index: int) -> None:
@@ -269,6 +282,43 @@ class MonitorPage(QWidget):
             self.cmb_layout.blockSignals(True)
             self.cmb_layout.setCurrentIndex(0)
             self.cmb_layout.blockSignals(False)
+        self.rebuild(force=True)
+
+    def _on_tile_wheel(self, delta: int) -> None:
+        """画面上的滚轮：单画面＝切上一路/下一路；分屏＝翻页。"""
+        if self._cols == 1:
+            self._cycle_focus(delta)
+        elif self._pages() > 1:
+            self._turn_page(delta)
+
+    def _cycle_focus_global(self, delta: int) -> None:
+        """应用级 ←/→ 快捷键：只在本页可见且处于单画面时生效。"""
+        if self.isVisible() and self._cols == 1:
+            self._cycle_focus(delta)
+
+    def _cycle_focus(self, delta: int) -> None:
+        """单画面切换通道：只换绑定，不重建控件，画面不会闪。"""
+        order = self._device_order()
+        if len(order) < 2:
+            return
+        try:
+            i = order.index(self._focus)
+        except ValueError:
+            i = 0
+        new = order[(i + delta) % len(order)]
+        if new == self._focus:
+            return
+        old = self._focus
+        self._focus = new
+        tile = self.tiles.pop(old, None)
+        if tile is not None:
+            st = self.engine.streams.get(new)
+            tile.bind(new, st.name if st else f"通道 {new}")
+            tile.feed(None, [], "connecting", 0.0)
+            self.tiles[new] = tile
+            self._sig = (tuple(order), (new,), self._cols)
+            self._sync_pager()
+            return
         self.rebuild(force=True)
 
     # ---------------------------------------------------------------- 右键菜单
@@ -364,6 +414,10 @@ class MonitorPage(QWidget):
             self.btn_full.setText("退出全屏")
 
     def wheelEvent(self, e) -> None:
+        if self._cols == 1:
+            self._cycle_focus(-1 if e.angleDelta().y() > 0 else 1)
+            e.accept()
+            return
         if self._pages() > 1 and self._cols > 1:
             self._turn_page(-1 if e.angleDelta().y() > 0 else 1)
             e.accept()
@@ -374,6 +428,10 @@ class MonitorPage(QWidget):
         if e.key() == Qt.Key_Escape and self.window().isFullScreen():
             self.window().showNormal()
             self.btn_full.setText("全屏")
+            e.accept()
+            return
+        if self._cols == 1 and e.key() in (Qt.Key_Left, Qt.Key_Right):
+            self._cycle_focus(-1 if e.key() == Qt.Key_Left else 1)
             e.accept()
             return
         super().keyPressEvent(e)
@@ -403,7 +461,10 @@ class MonitorPage(QWidget):
                 pass
             try:                       # 标定过测速的通道把两条线画出来
                 c = self.engine.calib_of(dev)
-                tile.set_speed_lines(c.y1, c.y2) if c.valid else tile.set_speed_lines()
+                if c.valid:
+                    tile.set_speed_lines(c.y1, c.y2, c.axis)
+                else:
+                    tile.set_speed_lines()
             except Exception:
                 pass
             arr = st.frame

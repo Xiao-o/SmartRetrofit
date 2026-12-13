@@ -17,10 +17,12 @@ from .ask import AskBrain
 from .capture import DeviceStream
 from .counting import TrackCounter
 from .detector import Detection, Detector, DetectorPool
+from .imgio import imwrite as safe_imwrite
 from .mqtt_bus import MqttBus
 from .plate import PlateOCR, plate_color
 from .rules import RuleEngine
 from .speed import Calib, SpeedTracker, VEHICLE_CLASSES
+from .smoother import BoxSmoother
 from .store import Store
 from .vlm import build_extra
 
@@ -67,6 +69,7 @@ class Engine:
         self._th_beat: Optional[threading.Thread] = None
         self._last_det: Dict[int, float] = {}
         self._last_global_det = 0.0
+        self._prev_det_ts = 0.0   # 本通道上一次检测时刻（算框预测 lead 用）
         self._lock = threading.RLock()
         self._stats = {"infer": 0, "events": 0, "cpu": 0.0, "started_at": time.time()}
         self._local_ip = self._detect_ip()
@@ -81,8 +84,15 @@ class Engine:
         self._plate_log: Dict[int, tuple] = {}
         self._over_at: Dict[int, float] = {}
         self._last_infer_frame: Dict[int, tuple] = {}
+        # 检测框平滑（消除"框拖后/跟不住"），只服务显示，不碰计数/报警
+        self._smoothers: Dict[int, BoxSmoother] = {}
         # 通行计数（人去重后落 traffic 表）+ 问答助手（统计 + 大模型润色）
         self.counter = TrackCounter()
+        try:
+            _da = (self.cfg.get("ask") or {}).get("dir_axis", "auto")
+            self.counter.set_dir_axis(_da)
+        except Exception:
+            pass
         self.asker = AskBrain(self)
         # AI 值班员（离线 VLM）：懒加载，权重没装就不占任何资源
         self.ai = None
@@ -144,6 +154,8 @@ class Engine:
             classes=list(dcfg.get("enabled_classes") or []),
             device=str(dcfg.get("device", "auto")),
             gpu_device=int(dcfg.get("gpu_device", -1) if dcfg.get("gpu_device") is not None else -1),
+            tiling=str(dcfg.get("tiling", "auto")),
+            pole_filter=str(dcfg.get("pole_filter", "normal")),
         )
         d.model_name = model.name
         self._model_path = str(model)
@@ -151,9 +163,10 @@ class Engine:
             dev = d.info().get("device_label", "CPU 处理器")
             gpu = d.info().get("gpu_name") or ""
             bench = d.benchmark()
+            _pf = {"off": "关闭", "strict": "严格", "normal": "标准"}.get(d.pole_filter, d.pole_filter)
             self._log(f"AI 模型已加载：{model.name}（{len(d.names)} 类, {d.imgsz}px, "
                       f"推理后端 {dev}{('　' + gpu) if gpu else ''}）"
-                      f"　实测 {bench:.1f} ms/帧", "ok")
+                      f"　实测 {bench:.1f} ms/帧　立柱误检抑制：{_pf}", "ok")
             if d.provider_note:
                 self._log(d.provider_note, "warn")
             elif bench > 45 and "Dml" in str(d.providers):
@@ -372,6 +385,7 @@ class Engine:
         self.detector.conf = float(d.get("conf", 0.35))
         self.detector.iou = float(d.get("iou", 0.45))
         self.detector.classes = set(d.get("enabled_classes") or [])
+        self.detector.tiling = str(d.get("tiling", "auto")).lower()
 
     # ---------------------------------------------------------------- 检测循环
     def _detect_loop(self) -> None:
@@ -383,10 +397,8 @@ class Engine:
                     time.sleep(0.2)
                     continue
                 now = time.time()
-                if now - self._last_global_det < interval:
-                    time.sleep(0.01)
-                    continue
-                # 选最久未检测的流
+                # 每路独立节流：max_fps 是"每路检测帧率上限"，多路并行互不拖累。
+                # 选"距上次检测已超过 interval"的最久未检测流。
                 cands = []
                 for did, st in list(self.streams.items()):
                     dev = self._dev(did)
@@ -394,9 +406,11 @@ class Engine:
                         continue
                     if st.status != "online" or st.frame is None:
                         continue
+                    if now - self._last_det.get(did, 0) < interval:
+                        continue
                     cands.append((self._last_det.get(did, 0), did))
                 if not cands:
-                    time.sleep(0.1)
+                    time.sleep(0.01)
                     continue
                 cands.sort()
                 did = cands[0][1]
@@ -406,13 +420,31 @@ class Engine:
                 frame = st.snapshot()
                 if frame is None:
                     continue
-                self._last_global_det = now
+                # 本通道"上一次检测时刻"——多路轮询时，每路的真实检测间隔
+                # 远大于全局 interval（= 全局间隔 × 路数），框预测必须按它外推。
+                self._prev_det_ts = self._last_det.get(did, 0.0)
                 self._last_det[did] = now
                 # 画面几乎没变化时（夜里静场、白天无人的走廊）跳过推理，
                 # 直接复用上一轮结果，能把空闲时的 CPU 占用压下来一大半。
                 dets = None
-                if self._still(did, frame, now):
-                    dets = list(st.get_dets() or [])
+                still = False
+                # 上一轮有目标时，即使画面变化很小也不判静场——目标可能在缓慢
+                # 移动（走动、停车起步），复用旧框会直接造成框滞后/跟不上。
+                had_targets = bool(st.get_dets())
+                if self._still(did, frame, now) and not had_targets:
+                    # 静场：直接复用上一轮**已平滑**的显示框，不再重新平滑。
+                    # 若拿"原始框"再喂一次平滑器，平滑器会把旧框当成新检测，
+                    # 用残留速度继续外推，框会越推越远（严重滞后/飞出画面）。
+                    still = True
+                    dets = st.get_dets() or st.get_raw_dets()
+                    # 静场复用：清掉速度/时间戳，否则绘制层会拿旧速度继续外推，
+                    # 静止场景里框会慢慢飘走。
+                    for _d in dets:
+                        try:
+                            _d.vel = (0.0, 0.0)
+                            _d.ts = now
+                        except Exception:
+                            pass
                 if dets is None:
                     dets = self.detector.infer(frame)
                     self._stats["infer"] += 1
@@ -428,8 +460,33 @@ class Engine:
                     self._annotate(did, self._dev(did) or {}, dets, frame, now)
                 except Exception as e:
                     self._log(f"车牌/测速异常：{e}", "warn")
+                # 显示用检测框做平滑+预测，让框"贴住"画面里的目标，消除拖后/发飘；
+                # 计数/报警仍用原始 dets（平滑只影响显示坐标，不改数量）。
+                disp = dets
+                try:
+                    if (self.cfg.get("detect") or {}).get("smooth", True) and not still:
+                        sm = self._smoothers.get(did)
+                        if sm is None:
+                            sm = self._smoothers[did] = BoxSmoother(lead=interval)
+                        # lead 用"本通道实际检测间隔"动态修正：多路轮询下每路
+                        # 间隔 ≈ 全局 interval × 路数，用固定全局值会让预测不够、
+                        # 框继续滞后。取实际间隔（封顶防首次/静场跳变）。
+                        _actual = max(interval, min(0.6, now - self._prev_det_ts))
+                        sm.lead = _actual
+                        disp = []
+                        for d in dets:
+                            nd = Detection(d.cls_id, d.cls_name, d.conf, d.xyxy)
+                            nd.plate = getattr(d, "plate", "")
+                            nd.speed = getattr(d, "speed", 0.0)
+                            disp.append(nd)
+                        sm.smooth(disp, now)
+                except Exception as e:
+                    self._log(f"框平滑异常：{e}", "warn")
+                    disp = dets
                 # 画面照常画出所有识别到的目标，是否"能触发报警"由本通道的类别白名单决定
-                st.set_dets(dets)
+                st.set_dets(disp)
+                if not still:
+                    st.set_raw_dets(dets)
                 dev = self._dev(did)
                 # 通行计数：同一个目标只记一次，按分钟桶落库。
                 # 这是"过去几个人、几辆车"的唯一可靠来源——事件表只有报警，不含全部通行。
@@ -438,12 +495,21 @@ class Engine:
                         add = self.counter.update(did, dets, now)
                         if add:
                             bucket = int(now // 60 * 60)
-                            for cls, n in add.items():
-                                self.store.bump_traffic(bucket, did,
-                                                        dev.get("name") or "", cls, n)
+                            for cls, dirs in add.items():
+                                n = int(dirs.get("n", 0) or 0)
+                                if n <= 0:
+                                    continue
+                                for dk in ("in", "out"):
+                                    dn = int(dirs.get(dk, 0) or 0)
+                                    if dn > 0:
+                                        self.store.bump_traffic_dir(
+                                            bucket, did, dev.get("name") or "",
+                                            cls, dk, dn)
                 except Exception as e:
                     self._log(f"通行计数异常：{e}", "warn")
-                if dev and self.rules:
+                # 静场复用旧框时不重复跑规则/超速（dets 是上一轮结果，
+                # 反复判定会把同一目标刷成连续报警 + 录像反复重启，缩略图/录像全空）。
+                if dev and self.rules and not still:
                     t0 = time.time()
                     alarm_dets = self._gate(dev, dets)
                     hits = self.rule_engine.evaluate(dev, alarm_dets, self.rules, now)
@@ -451,7 +517,7 @@ class Engine:
                         self._fire(dev, st, h, frame, dets)
                     if time.time() - t0 > 0.5:
                         self._log(f"规则判定耗时 {time.time() - t0:.1f}s，规则较多请精简", "warn")
-                if dev and st is not None:
+                if dev and st is not None and not still:
                     try:
                         self._check_overspeed(did, dev, st, dets, frame, now)
                     except Exception as e:
@@ -595,12 +661,15 @@ class Engine:
                 if dets:
                     Detector.draw(vis, dets, thickness=3)
                 fn = SNAP_DIR / f"{eid:06d}_{int(now)}.jpg"
-                cv2.imwrite(str(fn), vis, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
-                ev["snapshot"] = str(fn)
-                ev["snapshot_url"] = self.snapshot_url(eid)
-                self.store.update_event(eid, snapshot=str(fn))
-            except Exception:
-                pass
+                ok = safe_imwrite(str(fn), vis, quality=82)
+                if ok and fn.exists() and fn.stat().st_size > 500:
+                    ev["snapshot"] = str(fn)
+                    ev["snapshot_url"] = self.snapshot_url(eid)
+                    self.store.update_event(eid, snapshot=str(fn))
+                else:
+                    self._log(f"抓拍写盘失败：{fn}（imwrite={ok}, 大小={fn.stat().st_size if fn.exists() else 0}）", "warn")
+            except Exception as e:
+                self._log(f"抓拍异常：{e}", "warn")
         ev["title"] = title
         ev["roles"] = hit.rule.get("roles") or ["admin", "security", "manager"]
         ev["api"] = self.api_base()
@@ -793,10 +862,13 @@ class Engine:
         if frame is not None:
             try:
                 fn = SNAP_DIR / f"{eid:06d}_{int(now)}.jpg"
-                cv2.imwrite(str(fn), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
-                ev["snapshot"] = str(fn)
-                ev["snapshot_url"] = self.snapshot_url(eid)
-                self.store.update_event(eid, snapshot=str(fn))
+                if not safe_imwrite(str(fn), frame, quality=82):
+                    self._log(f"AI 事件抓拍写盘失败：{fn}", "warn")
+                    fn = None
+                if fn is not None:
+                    ev["snapshot"] = str(fn)
+                    ev["snapshot_url"] = self.snapshot_url(eid)
+                    self.store.update_event(eid, snapshot=str(fn))
             except Exception:
                 pass
         ev["title"] = title

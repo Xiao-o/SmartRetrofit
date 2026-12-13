@@ -70,7 +70,7 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then
             tail -120 /tmp/build_out.txt
-            python3 .build/scripts/ci_report.py /tmp/build_out.txt "$rc" "build-x64 打包失败" || true
+            bash .build/scripts/ci_dump_log.sh /tmp/build_out.txt x64 || true
             exit $rc
           fi
 
@@ -151,7 +151,7 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then
             tail -120 /tmp/build_out.txt
-            python3 .build/scripts/ci_report.py /tmp/build_out.txt "$rc" "build-arm64 打包失败" || true
+            bash .build/scripts/ci_dump_log.sh /tmp/build_out.txt arm64 || true
             exit $rc
           fi
 

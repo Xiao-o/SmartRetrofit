@@ -1,5 +1,8 @@
 name: build-linux
 
+permissions:
+  contents: write
+
 # 手动触发：Actions 页面点 Run workflow，等 6~10 分钟，
 # 在运行详情页 Artifacts 里下载 tar.gz。
 #
@@ -55,16 +58,19 @@ jobs:
       - name: 打包
         run: |
           set +e
-          bash -x .build/build_linux.sh > /tmp/build_out.txt 2>&1
+          {
+            echo "cwd=$(pwd)"
+            echo "--- 顶层 ---"; ls -la | head -30
+            echo "--- .build ---"; ls -la .build/ .build/linux/ 2>&1 | head -30
+            echo "--- python ---"; command -v python3; python3 -V
+            python3 -c "import PySide6,sys;print('PySide6',PySide6.__version__)" 2>&1
+            echo "--- 脚本头 ---"; head -3 .build/build_linux.sh 2>&1
+          } > /tmp/build_out.txt 2>&1
+          bash -x .build/build_linux.sh >> /tmp/build_out.txt 2>&1
           rc=$?
           if [ $rc -ne 0 ]; then
-            {
-              echo "## 打包失败（rc=$rc）"
-              echo '```'
-              tail -100 /tmp/build_out.txt
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            cat /tmp/build_out.txt
+            tail -120 /tmp/build_out.txt
+            python3 .build/scripts/ci_report.py /tmp/build_out.txt "$rc" "build-x64 打包失败" || true
             exit $rc
           fi
 
@@ -135,16 +141,17 @@ jobs:
         # arm64 runner 上没有 CUDA，llama.cpp 只能取 CPU 版
         run: |
           set +e
-          SR_LLAMA_VARIANT=cpu bash -x .build/build_linux.sh > /tmp/build_out.txt 2>&1
+          {
+            echo "cwd=$(pwd)"
+            echo "--- .build ---"; ls -la .build/ .build/linux/ 2>&1 | head -30
+            echo "--- python ---"; command -v python3; python3 -V
+            python3 -c "import PySide6,sys;print('PySide6',PySide6.__version__)" 2>&1
+          } > /tmp/build_out.txt 2>&1
+          SR_LLAMA_VARIANT=cpu bash -x .build/build_linux.sh >> /tmp/build_out.txt 2>&1
           rc=$?
           if [ $rc -ne 0 ]; then
-            {
-              echo "## 打包失败（rc=$rc）"
-              echo '```'
-              tail -100 /tmp/build_out.txt
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            cat /tmp/build_out.txt
+            tail -120 /tmp/build_out.txt
+            python3 .build/scripts/ci_report.py /tmp/build_out.txt "$rc" "build-arm64 打包失败" || true
             exit $rc
           fi
 

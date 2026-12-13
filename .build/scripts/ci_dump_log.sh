@@ -11,6 +11,6 @@ git config user.name "ci-bot"
 git config user.email "ci-bot@users.noreply.github.com"
 git add -f "ci-logs/last-fail-${TAG}.txt"
 git commit -m "ci: ${TAG} 打包失败日志（自动提交，便于排查）[skip ci]" >/dev/null 2>&1 || exit 0
-git push origin HEAD:"${GITHUB_REF_NAME:-main}" >/dev/null 2>&1 \
-  || git push origin "HEAD:${GITHUB_REF_NAME:-main}"
+# 固定推 main：tag 触发时 GITHUB_REF_NAME 是 tag 名，推送会被拒
+git push origin HEAD:main >/dev/null 2>&1 || true
 exit 0

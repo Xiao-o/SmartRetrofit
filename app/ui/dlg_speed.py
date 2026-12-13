@@ -10,9 +10,9 @@ from typing import Optional
 import numpy as np
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
+                               QVBoxLayout, QWidget)
 
 from .theme import C
 from .widgets import bgr_to_qimage
@@ -29,6 +29,7 @@ class LineCanvas(QWidget):
         self.setMinimumSize(640, 360)
         self._img: Optional[QImage] = bgr_to_qimage(frame) if frame is not None else None
         self._y = [float(y1), float(y2)]
+        self._ghost: list = []          # 其它标定组的线：[(v1, v2, axis)]
         self._drag = -1
         self.set_axis(axis)
 
@@ -79,6 +80,11 @@ class LineCanvas(QWidget):
 
     def set_defaults(self, v1: float, v2: float) -> None:
         self._y = [float(v1), float(v2)]
+        self.update()
+
+    def set_ghost(self, items) -> None:
+        """淡显其它标定组的线，方便看清全画面布局。"""
+        self._ghost = list(items or [])
         self.update()
 
     def reset(self) -> None:
@@ -133,6 +139,21 @@ class LineCanvas(QWidget):
             p.setPen(QColor("#3a4557"))
             p.setFont(QFont(self.font().family(), 12))
             p.drawText(a, Qt.AlignCenter, "该通道暂无画面，可先保存再回来标定")
+        # 其它组的线：灰色细虚线，只作参考
+        for gv1, gv2, gax in self._ghost:
+            if gax != self._axis:
+                continue
+            for v in (gv1, gv2):
+                sv = (self._area().x() + float(v) * self._area().width() / max(1, self._img_w())
+                      if self._axis == "x"
+                      else self._area().y() + float(v) * self._area().height() / max(1, self._img_h()))
+                gp = QPen(QColor(140, 155, 175, 150), 1.0)
+                gp.setStyle(Qt.DotLine)
+                p.setPen(gp)
+                if self._axis == "x":
+                    p.drawLine(QPoint(int(sv), a.top()), QPoint(int(sv), a.bottom()))
+                else:
+                    p.drawLine(QPoint(a.left(), int(sv)), QPoint(a.right(), int(sv)))
         for i, v in enumerate(self._y):
             sv = self._to_screen(v)
             col = QColor("#ffd60a" if i == 0 else "#4da3ff")
@@ -169,70 +190,98 @@ class LineCanvas(QWidget):
 
 
 class SpeedCalibDialog(QDialog):
+    """测速标定：支持同一画面里配**多组**测速线（多方向、多车道）。
+
+    v1.9.2 之前只能配一组，路口里"上下直行"和"左右横穿"没法同时测；
+    现在每组独立方向、独立距离、独立限速，互不干扰。
+    """
+
+    MAX_GROUPS = 6
+
     def __init__(self, frame: Optional[np.ndarray], calib: dict, title: str = "本通道",
                  parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"测速标定 —— {title}")
-        self.setMinimumWidth(760)
-        c = calib or {}
+        self.setMinimumWidth(820)
+        self._frame = frame
+        self._gi = 0
+        self._groups = self._load_groups(calib)
+        self._sync = False
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(10)
-        tip = QLabel("在画面上把 L1、L2 两条线拖到路面上（建议垂直于车辆行驶方向、相距 5～20 米），"
-                     "再用卷尺量出这两条线在地面上的真实距离填在下面。\n"
+        tip = QLabel("每组两条线：把 L1、L2 拖到路面上，再用卷尺量出这两条线在地面上的真实距离填进来。\n"
                      "车辆上下行驶 → 选「水平线」；车辆左右横穿 → 选「竖直线」。"
-                     "车辆从一条线驶到另一条线的时间差 + 真实距离 = 速度。实测只需对一次，之后不用管。")
+                     "同一画面可以配多组（比如直行一组、横穿一组），各自独立计速。")
         tip.setWordWrap(True)
         tip.setStyleSheet(f"color:{C['sub']};font-size:12px;")
         lay.addWidget(tip)
 
-        self._axis = str(c.get("axis") or "y")
-        self.canvas = LineCanvas(frame, float(c.get("y1") or 0) or 320,
-                                 float(c.get("y2") or 0) or 520, axis=self._axis)
+        # ---- 组管理 ----
+        row_g = QHBoxLayout()
+        lb_g = QLabel("标定组")
+        lb_g.setStyleSheet(f"color:{C['sub']};font-size:12px;")
+        row_g.addWidget(lb_g)
+        self.cb_group = QComboBox()
+        self.cb_group.setMinimumWidth(120)
+        self.cb_group.currentIndexChanged.connect(self._on_group)
+        row_g.addWidget(self.cb_group)
+        self.ed_name = QLineEdit()
+        self.ed_name.setPlaceholderText("组名，如「由南向北」")
+        self.ed_name.setMaximumWidth(180)
+        self.ed_name.editingFinished.connect(self._on_name)
+        row_g.addWidget(self.ed_name)
+        self.btn_add = QPushButton("＋ 加一组")
+        self.btn_add.setObjectName("Ghost")
+        self.btn_add.clicked.connect(self._add_group)
+        row_g.addWidget(self.btn_add)
+        self.btn_del = QPushButton("删除本组")
+        self.btn_del.setObjectName("Ghost")
+        self.btn_del.clicked.connect(self._del_group)
+        row_g.addWidget(self.btn_del)
+        row_g.addStretch(1)
+        lay.addLayout(row_g)
+
+        self.canvas = LineCanvas(frame, 320, 520, axis="y")
         lay.addWidget(self.canvas, 1)
 
-        # 线方向：水平线（车辆上下行驶）/ 竖直线（车辆左右横穿）
-        row_axis = QHBoxLayout()
-        lbl_axis = QLabel("线方向")
-        lbl_axis.setStyleSheet(f"color:{C['sub']};font-size:12px;")
-        row_axis.addWidget(lbl_axis)
+        # ---- 本组参数 ----
+        param = QHBoxLayout()
+        lb_a = QLabel("线方向")
+        lb_a.setStyleSheet(f"color:{C['sub']};font-size:12px;")
+        param.addWidget(lb_a)
         self.cb_axis = QComboBox()
         self.cb_axis.addItem("水平线（车辆上下行驶）", "y")
         self.cb_axis.addItem("竖直线（车辆左右横穿）", "x")
-        self.cb_axis.setCurrentIndex(0 if self._axis != "x" else 1)
         self.cb_axis.currentIndexChanged.connect(self._on_axis)
-        row_axis.addWidget(self.cb_axis)
-        row_axis.addStretch(1)
-        lay.addLayout(row_axis)
-
-        form = QFormLayout()
-        form.setSpacing(8)
-        form.setContentsMargins(10, 2, 10, 2)
-        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        param.addWidget(self.cb_axis)
+        param.addSpacing(14)
         self.sp_m = QDoubleSpinBox()
         self.sp_m.setRange(0.5, 200.0)
         self.sp_m.setDecimals(1)
         self.sp_m.setSingleStep(0.5)
-        self.sp_m.setValue(float(c.get("meters") or 10.0))
         self.sp_m.setSuffix(" 米")
+        self.sp_m.setFixedWidth(110)
+        param.addWidget(QLabel("两线真实距离"))
+        param.addWidget(self.sp_m)
+        param.addSpacing(10)
         self.sp_lim = QSpinBox()
         self.sp_lim.setRange(0, 200)
-        self.sp_lim.setValue(int(c.get("limit") or 0))
         self.sp_lim.setSuffix(" km/h")
-        self.sp_lim.setSpecialValueText("不限速（只显示速度）")
+        self.sp_lim.setSpecialValueText("不限速")
+        self.sp_lim.setFixedWidth(120)
+        param.addWidget(QLabel("限速"))
+        param.addWidget(self.sp_lim)
+        param.addStretch(1)
+        lay.addLayout(param)
+
         self.lbl_px = QLabel("")
         self.lbl_px.setStyleSheet(f"color:{C['dim']};font-size:11px;")
-        r1 = QHBoxLayout()
-        r1.addWidget(self.sp_m)
-        r1.addWidget(QLabel("　限速"))
-        r1.addWidget(self.sp_lim)
-        r1.addStretch(1)
-        form.addRow("两线真实距离", r1)
-        form.addRow("", self.lbl_px)
-        lay.addLayout(form)
+        lay.addWidget(self.lbl_px)
 
         bt = QHBoxLayout()
-        b1 = QPushButton("居中放两条线")
+        b1 = QPushButton("本组居中")
         b1.setObjectName("Ghost")
         b1.clicked.connect(self.canvas.reset)
         b2 = QPushButton("两端各留 10%")
@@ -251,25 +300,139 @@ class SpeedCalibDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
         self.canvas.changed.connect(self._upd)
+        self._fill_combo()
+        self._push(0)
+
+    # ---------- 数据 ----------
+    @staticmethod
+    def _load_groups(calib) -> list:
+        from ..core.speed import calibs_from
+        cs = calibs_from(calib)
+        if not cs:
+            return [{"y1": 320.0, "y2": 520.0, "meters": 10.0, "limit": 0,
+                     "axis": "y", "name": ""}]
+        return [{"y1": float(c.y1 or 320), "y2": float(c.y2 or 520),
+                 "meters": float(c.meters or 10), "limit": float(c.limit or 0),
+                 "axis": c.axis, "name": c.name} for c in cs]
+
+    def _fill_combo(self) -> None:
+        self._sync = True
+        self.cb_group.clear()
+        for i, g in enumerate(self._groups):
+            nm = g.get("name") or f"第 {i + 1} 组"
+            self.cb_group.addItem(f"{i + 1}. {nm}", i)
+        self.cb_group.setCurrentIndex(max(0, min(self._gi, len(self._groups) - 1)))
+        self._sync = False
+        self.btn_del.setEnabled(len(self._groups) > 1)
+        self.btn_add.setEnabled(len(self._groups) < self.MAX_GROUPS)
+
+    def _pull(self) -> None:
+        """把界面上的值收回当前组。"""
+        if not self._groups:
+            return
+        g = self._groups[self._gi]
+        g["y1"], g["y2"] = self.canvas.values()
+        g["axis"] = self.canvas.axis
+        g["meters"] = float(self.sp_m.value())
+        g["limit"] = float(self.sp_lim.value())
+        g["name"] = self.ed_name.text().strip()
+
+    def _push(self, gi: int) -> None:
+        """把某组的值灌进界面。"""
+        gi = max(0, min(gi, len(self._groups) - 1))
+        self._gi = gi
+        g = self._groups[gi]
+        self._sync = True
+        self.cb_axis.setCurrentIndex(0 if g.get("axis") != "x" else 1)
+        self.canvas.set_axis(g.get("axis", "y"))
+        self.canvas.set_defaults(g.get("y1", 320), g.get("y2", 520))
+        self.sp_m.setValue(float(g.get("meters", 10) or 10))
+        self.sp_lim.setValue(int(g.get("limit", 0) or 0))
+        self.ed_name.setText(g.get("name") or "")
+        if self.cb_group.currentIndex() != gi:
+            self.cb_group.setCurrentIndex(gi)
+        self._sync = False
+        self._ghosts()
         self._upd()
 
+    def _ghosts(self) -> None:
+        """其它组的线淡显，避免"我另一组线画到哪了"看不见。"""
+        items = []
+        for i, g in enumerate(self._groups):
+            if i == self._gi:
+                continue
+            items.append((g.get("y1", 0), g.get("y2", 0), g.get("axis", "y")))
+        self.canvas.set_ghost(items)
+
+    # ---------- 交互 ----------
+    def _on_group(self, idx: int) -> None:
+        if self._sync or idx < 0:
+            return
+        self._pull()
+        self._fill_combo()
+        self._push(int(self.cb_group.currentData() if self.cb_group.currentData() is not None else idx))
+
+    def _on_name(self) -> None:
+        if self._sync:
+            return
+        self._pull()
+        self._fill_combo()
+
+    def _add_group(self) -> None:
+        if len(self._groups) >= self.MAX_GROUPS:
+            return
+        self._pull()
+        base = dict(self._groups[self._gi]) if self._groups else {}
+        span = self.canvas._span()
+        # 新组错开一点，别和上一组完全重叠，拖起来才看得出是新的
+        off = span * 0.12
+        y1 = min(base.get("y2", span * 0.6) + off, span - 20)
+        y2 = max(base.get("y1", span * 0.3) + off, 20)
+        self._groups.append({"y1": float(y2), "y2": float(y1),
+                             "meters": float(base.get("meters", 10) or 10),
+                             "limit": float(base.get("limit", 0) or 0),
+                             "axis": base.get("axis", "y"), "name": ""})
+        self._fill_combo()
+        self._push(len(self._groups) - 1)
+
+    def _del_group(self) -> None:
+        if len(self._groups) <= 1:
+            return
+        self._groups.pop(self._gi)
+        self._fill_combo()
+        self._push(min(self._gi, len(self._groups) - 1))
+
     def _on_axis(self) -> None:
+        if self._sync:
+            return
         ax = self.cb_axis.currentData() or "y"
-        self._axis = ax
         self.canvas.set_axis(ax)
         self._upd()
 
-    def _upd(self):
+    def _upd(self) -> None:
+        if self._sync:
+            return
         y1, y2 = self.canvas.values()
         span = max(1, self.canvas._span())
-        dim = "宽" if self._axis == "x" else "高"
+        dim = "宽" if self.canvas.axis == "x" else "高"
         pct = abs(y2 - y1) / span * 100
-        self.lbl_px.setText(f"两线间隔 {abs(y2 - y1):.0f} 像素（占画面{dim} {pct:.0f}%）　·　"
-                            f"画面{dim} {span}px")
+        self.lbl_px.setText(f"本组两线间隔 {abs(y2 - y1):.0f} 像素（占画面{dim} {pct:.0f}%）　·　"
+                            f"画面{dim} {span}px　·　共 {len(self._groups)} 组")
 
+    # ---------- 结果 ----------
     def values(self) -> dict:
-        y1, y2 = self.canvas.values()
-        return {"on": 1, "y1": round(y1, 1), "y2": round(y2, 1),
-                "meters": round(self.sp_m.value(), 1), "limit": self.sp_lim.value(),
-                "axis": self._axis}
+        self._pull()
+        groups = []
+        for i, g in enumerate(self._groups):
+            groups.append({"on": 1, "y1": round(float(g["y1"]), 1),
+                           "y2": round(float(g["y2"]), 1),
+                           "meters": round(float(g["meters"]), 1),
+                           "limit": int(float(g["limit"])),
+                           "axis": g.get("axis") or "y",
+                           "name": (g.get("name") or f"第 {i + 1} 组")})
+        out = {"groups": groups}
+        if groups:                      # 老代码/手机端只认单组时的兜底
+            out.update({k: groups[0][k] for k in ("on", "y1", "y2", "meters", "limit", "axis")})
+        return out

@@ -9,7 +9,9 @@
 #
 # 产物：
 #   dist_linux/SmartRetrofit/            运行目录（SmartRetrofit + _internal + models）
-#   dist/SmartRetrofit_v1.7.5_ubuntu_x64.tar.gz（或 _ubuntu_arm64）
+#   dist/SmartRetrofit_x.y.z_ubuntu_x64.tar.gz（x86_64）
+#   dist/SmartRetrofit_x.y.z_ubuntu_arm64.tar.gz（aarch64 服务器/鲲鹏/Jetson）
+#   dist/SmartRetrofit_x.y.z_raspi_arm64.tar.gz（树莓派：自动改用 requirements-linux-pi.txt）
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -56,8 +58,15 @@ PY="$(command -v python3 || true)"
 # ARM64 与 x86_64 的版本约束不同：PySide6 的 aarch64 wheel 到 6.8.0.2 还是
 # manylinux_2_31，6.9 起跳到 manylinux_2_39（= Ubuntu 24.04），
 # Jetson（Ubuntu 22.04，glibc 2.35）只能用 6.8.x。所以两套依赖分开维护。
+# 树莓派再单独一份：没有 CUDA、opencv 用 headless（避免和 PySide6 的 Qt 插件打架）。
 REQ="requirements-linux.txt"
-if [ "$SUF" = "arm64" ] && [ -f "requirements-linux-arm64.txt" ]; then
+IS_PI=0
+if [ -f /proc/device-tree/model ] && grep -qi "raspberry pi" /proc/device-tree/model 2>/dev/null; then
+  IS_PI=1
+fi
+if [ "$SUF" = "arm64" ] && [ "$IS_PI" = "1" ] && [ -f "requirements-linux-pi.txt" ]; then
+  REQ="requirements-linux-pi.txt"
+elif [ "$SUF" = "arm64" ] && [ -f "requirements-linux-arm64.txt" ]; then
   REQ="requirements-linux-arm64.txt"
 fi
 
@@ -176,6 +185,8 @@ find "$OUT/_internal/models/vlm/bin" -maxdepth 1 -name 'lib*.so*' -exec chmod 64
 echo "→ 打压缩包"
 mkdir -p dist
 TAR="dist/SmartRetrofit_${APP_VER}_ubuntu_${SUF}"
+# 树莓派单独命名，免得和 Jetson/鲲鹏那份 ubuntu_arm64 混在一起（glibc 基线不同）
+[ "$IS_PI" = "1" ] && TAR="dist/SmartRetrofit_${APP_VER}_raspi_${SUF}"
 if [ "$WITH_AI" = "1" ]; then TAR="${TAR}_ai"; fi
 tar -C dist_linux -czf "${TAR}.tar.gz" SmartRetrofit 2>/dev/null || \
   tar -C dist_linux --exclude='models/vlm/*.gguf' -czf "${TAR}.tar.gz" SmartRetrofit

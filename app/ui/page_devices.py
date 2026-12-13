@@ -242,24 +242,46 @@ class CamScan(QThread):
         self.done.emit(items)
 
 
+def _calibs_of(c) -> list:
+    """把设备里的 speed_calib 解析成多组 Calib（兼容老的单组 dict）。"""
+    try:
+        from ..core.speed import calibs_from
+        return calibs_from(c or {})
+    except Exception:
+        return []
+
+
 def speed_calib_text(c: dict) -> str:
-    c = c or {}
-    if not int(c.get("on", 0) or 0):
+    cs = _calibs_of(c)
+    on = [x for x in cs if int(getattr(x, "on", 0) or 0)]
+    if not on:
         return "未标定"
-    m = float(c.get("meters", 0) or 0)
-    lim = int(c.get("limit", 0) or 0)
-    return f"{m:.0f} 米基线" + (f" · 限速 {lim}" if lim else " · 不限速")
+    if len(on) == 1:
+        m = float(on[0].meters or 0)
+        lim = int(on[0].limit or 0)
+        return f"{m:.0f} 米基线" + (f" · 限速 {lim}" if lim else " · 不限速")
+    lims = sorted({int(x.limit) for x in on if int(x.limit or 0)})
+    txt = f"{len(on)} 组测速线"
+    if lims:
+        txt += " · 限速 " + "/".join(str(v) for v in lims)
+    return txt
 
 
 def plate_speed_text(d: dict) -> str:
     tags = []
     if int(d.get("plate_on", 1) or 0):
         tags.append("车牌")
-    c = d.get("speed_calib") or {}
-    if int(c.get("on", 0) or 0):
-        tags.append(f"测速{int(c.get('meters', 0) or 0)}m")
-        if int(c.get("limit", 0) or 0):
-            tags.append(f"限速{int(c.get('limit'))}")
+    on = [x for x in _calibs_of(d.get("speed_calib")) if int(getattr(x, "on", 0) or 0)]
+    if on:
+        if len(on) == 1:
+            tags.append(f"测速{int(on[0].meters or 0)}m")
+            if int(on[0].limit or 0):
+                tags.append(f"限速{int(on[0].limit)}")
+        else:
+            tags.append(f"测速{len(on)}组")
+            lims = sorted({int(x.limit) for x in on if int(x.limit or 0)})
+            if lims:
+                tags.append("限速" + "/".join(str(v) for v in lims))
     return "·".join(tags) if tags else "—"
 
 
@@ -387,7 +409,7 @@ class DeviceDialog(QDialog):
         self.chk_plate.setChecked(bool(int(self.data.get("plate_on", 1) or 0)))
         self.chk_plate.setToolTip("对车辆框下部做离线 OCR，约 40ms/次，只对最大的那台车算，不影响识别帧率")
         self.chk_speed = QCheckBox("测算车速")
-        self.chk_speed.setChecked(bool(int((c0 or {}).get("on", 0) or 0)))
+        self.chk_speed.setChecked(bool(_calibs_of(c0)))
         self.lbl_speed = QLabel(speed_calib_text(c0))
         self.lbl_speed.setStyleSheet(f"color:{C['dim']};font-size:11px;")
         b_cal = QPushButton("标定…")
@@ -681,9 +703,23 @@ class DeviceDialog(QDialog):
             "detect": 1 if self.chk_detect.isChecked() else 0,
             "alarm_classes": list(self.alarm_classes),
             "plate_on": 1 if self.chk_plate.isChecked() else 0,
-            "speed_calib": self._calib,
+            "speed_calib": self._calib_for_save(),
         })
         self.accept()
+
+    def _calib_for_save(self) -> dict:
+        """保存用标定：取消勾选「测算车速」就把各组 on 置 0（线位保留，下次勾回来还在）。"""
+        import copy
+        c = copy.deepcopy(self._calib or {})
+        if self.chk_speed.isChecked():
+            return c
+        if isinstance(c.get("groups"), list):
+            for g in c["groups"]:
+                if isinstance(g, dict):
+                    g["on"] = 0
+        else:
+            c["on"] = 0
+        return c
 
 
 class ScanDialog(QDialog):
@@ -956,7 +992,7 @@ class DevicesPage(QWidget):
                     it.setToolTip(d.get("rtsp_url", ""))
                 if i == 6 and d.get("alarm_classes"):
                     it.setForeground(QColor(C["warn"]))
-                if i == 7 and ((d.get("speed_calib") or {}).get("on")):
+                if i == 7 and any(int(getattr(x, "on", 0) or 0) for x in _calibs_of(d.get("speed_calib"))):
                     it.setForeground(QColor(C["ok"]))
                 self.tbl.setItem(row, i, it)
         self.lbl.setText(f"共 {len(devs)} 台设备，其中启用 {sum(1 for d in devs if d.get('enabled'))} 台")

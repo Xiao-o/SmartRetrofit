@@ -21,10 +21,15 @@ from .imgio import imwrite as safe_imwrite
 from .mqtt_bus import MqttBus
 from .plate import PlateOCR, plate_color
 from .rules import RuleEngine
-from .speed import Calib, SpeedTracker, VEHICLE_CLASSES
+from .speed import Calib, SpeedTracker, VEHICLE_CLASSES, calibs_from
 from .smoother import BoxSmoother
 from .store import Store
 from .vlm import build_extra
+
+
+def _calib_sig(cs: List[Calib]) -> tuple:
+    return tuple((int(c.on), round(c.y1, 1), round(c.y2, 1), round(c.meters, 2),
+                  c.axis, round(c.limit, 1)) for c in cs)
 
 
 class _Hit:
@@ -205,21 +210,27 @@ class Engine:
                 self._log(f"车牌识别不可用：{p.err or '未知原因'}", "warn")
         return self.plate if self.plate.ok else None
 
-    def calib_of(self, dev: Optional[dict]) -> Calib:
+    def calibs_of(self, dev: Optional[dict]) -> List[Calib]:
+        """一路通道的**全部**测速线组（同一画面可以有多组不同方向）。"""
         if not dev:
-            return Calib()
+            return []
         if not (self.cfg.get("speed", {}) or {}).get("enabled", True):
-            return Calib()
-        return Calib.from_any(dev.get("speed_calib"))
+            return []
+        return calibs_from(dev.get("speed_calib"))
+
+    def calib_of(self, dev: Optional[dict]) -> Calib:
+        """兼容旧接口：返回第一组（没有就返回未启用的空标定）。"""
+        cs = self.calibs_of(dev)
+        return cs[0] if cs else Calib()
 
     def _tracker(self, did: int, dev: Optional[dict]) -> Optional[SpeedTracker]:
-        c = self.calib_of(dev)
-        if not c.valid:
+        cs = [c for c in self.calibs_of(dev) if c.valid]
+        if not cs:
             self._trackers.pop(did, None)
             return None
         tr = self._trackers.get(did)
-        if tr is None or tr.calib.to_dict() != c.to_dict():
-            tr = SpeedTracker(c)
+        if tr is None or tr.sig() != _calib_sig(cs):
+            tr = SpeedTracker(cs)
             self._trackers[did] = tr
         return tr
 
@@ -263,21 +274,34 @@ class Engine:
             self._log(f"{dev['name']} 识别车牌 {r.text}（{plate_color(frame, r.box)}牌，"
                       f"置信 {r.conf:.0%}）", "info")
 
+    @staticmethod
+    def _limit_of(cs: List[Calib], d) -> float:
+        """这台车该按哪组线的限速判：优先它实际跨过的那组，其次任一组填了限速的。"""
+        gi = getattr(d, "speed_group", -1)
+        c = cs[gi] if 0 <= gi < len(cs) else None
+        if c is None or c.limit <= 0:
+            c = next((x for x in cs if x.limit > 0), None)
+        return float(c.limit) if c else 0.0
+
     def _check_overspeed(self, did: int, dev: dict, st, dets: list, frame, now: float) -> None:
-        c = self.calib_of(dev)
-        if not c.valid or c.limit <= 0:
+        cs = self.calibs_of(dev)
+        if not any(c.valid and c.limit > 0 for c in cs):
             return
         if now - self._over_at.get(did, 0.0) < 15.0:
             return
-        hot = [d for d in dets if d.speed >= c.limit]
+        hot = []
+        for d in dets:
+            lim = self._limit_of(cs, d)
+            if lim > 0 and d.speed >= lim:
+                hot.append((d, lim))
         if not hot:
             return
-        d = max(hot, key=lambda x: x.speed)
+        d, lim = max(hot, key=lambda x: x[0].speed)
         self._over_at[did] = now
         rule = {"id": 0, "name": "超速检测", "roles": ["admin", "security", "manager", "maintainer"],
                 "actions": {"sound": True, "visual": True, "mqtt": True, "record": True}}
-        sev = "critical" if d.speed >= c.limit * 1.5 else "warning"
-        hit = _Hit(sev, f"车辆超速，实测 {d.speed:.0f} km/h（限速 {c.limit:.0f}）", d, rule)
+        sev = "critical" if d.speed >= lim * 1.5 else "warning"
+        hit = _Hit(sev, f"车辆超速，实测 {d.speed:.0f} km/h（限速 {lim:.0f}）", d, rule)
         self._fire(dev, st, hit, frame, dets)
 
     def reload_detector(self) -> Detector:

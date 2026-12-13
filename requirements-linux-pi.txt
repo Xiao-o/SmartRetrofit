@@ -1,0 +1,27 @@
+# 树莓派 4B / Raspberry Pi OS 64 位（Bookworm，Debian 12）运行时依赖
+#   python3 -m pip install -r requirements-linux-pi.txt
+#
+# 与 requirements-linux-arm64.txt（Jetson/鲲鹏那份）为什么分开：
+#   1. 树莓派没有 CUDA、也不支持 onnxruntime 的 GPU EP，装了 onnxruntime-gpu 只会倒退；
+#   2. 树莓派是 ARMv8.0-A（Cortex-A72），NPU/GPU 都用不上，纯 CPU 推理；
+#   3. 这里用 opencv-python-**headless**：本程序只用 cv2 做解码/缩放/画框/编码，
+#      从没调用 imshow / namedWindow / waitKey，用 headless 可以避免
+#      "Cannot mix incompatible Qt library" —— pip 版 opencv 会往 site-packages
+#      里塞自己的 Qt 插件，和 PySide6 的版本打架，这是 Linux 上最常见的启动崩溃原因。
+#
+# 版本约束（Raspberry Pi OS Bookworm = glibc 2.36 / Python 3.11）：
+#   PySide6 6.8.0.2 的 aarch64 wheel 是 manylinux_2_31 → 2.36 满足；
+#     6.9 起 wheel 跳到 manylinux_2_39（要求 Ubuntu 24.04 / glibc 2.39），
+#     所以 Pi 上**不要**升到 6.9+，否则 pip 装不上。
+#   numpy 2.2.6：最后一个同时提供 cp311 aarch64 轮子的稳定版。
+#   onnxruntime 1.23.2：aarch64 CPU 轮子；Pi 4B 上跑 yolov8n@640 约 1.2~2.2 s/帧，
+#     yolov8n@320 约 0.35~0.6 s/帧（实用档位）。yolov8s/m 在 Pi 4B 上不实用。
+PySide6==6.8.0.2
+opencv-python-headless==5.0.0.93
+numpy==2.2.6
+onnxruntime==1.23.2
+requests==2.34.2
+psutil==7.2.2
+paho-mqtt==2.2.0
+# 只在树莓派上本地打包（build_linux.sh）时才需要；纯源码运行可以不装
+pyinstaller==6.22.2

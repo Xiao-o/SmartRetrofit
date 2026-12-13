@@ -51,6 +51,8 @@ class VideoTile(QFrame):
         self._fps = 0.0
         self._error = ""
         self._alarm_set: set = set()
+        # 测速标定线：[(y1, y2, axis, name), ...]，支持多组（多方向/多车道）
+        self._speed_groups: list = []
         self._speed_lines: tuple = ()
         self._speed_axis: str = "y"
         self._flash_until = 0.0
@@ -96,10 +98,31 @@ class VideoTile(QFrame):
         except Exception:
             return arr
 
+    def set_speed_groups(self, groups) -> None:
+        """显示多组测速标定线：[(y1, y2, axis, name), ...]，空列表=不画。"""
+        out = []
+        for g in (groups or []):
+            try:
+                y1, y2, axis = float(g[0]), float(g[1]), str(g[2] or "y")
+                name = str(g[3]) if len(g) > 3 else ""
+            except Exception:
+                continue
+            if y1 and y2:
+                out.append((y1, y2, "x" if axis == "x" else "y", name))
+        self._speed_groups = out
+        # 只留一组时沿用旧的单组语义，兼容还没改的调用方
+        if len(out) == 1:
+            self._speed_lines = (out[0][0], out[0][1])
+            self._speed_axis = out[0][2]
+        else:
+            self._speed_lines = ()
+
     def set_speed_lines(self, y1=None, y2=None, axis: str = "y") -> None:
-        """显示测速标定线（现场调线时能直接看到位置）。"""
-        self._speed_axis = "x" if axis == "x" else "y"
-        self._speed_lines = (float(y1), float(y2)) if (y1 and y2) else ()
+        """显示一组测速标定线（旧接口）。"""
+        if y1 and y2:
+            self.set_speed_groups([(y1, y2, axis, "")])
+        else:
+            self.set_speed_groups([])
 
     def set_alarm_classes(self, classes) -> None:
         """本通道允许报警的类别：不在其中的目标框画成灰色，避免现场误会"为什么不报警"。"""
@@ -143,28 +166,37 @@ class VideoTile(QFrame):
         iw = self._src_w or self._img.width()
         ih = self._src_h or self._img.height()
         sx, sy = ir.width() / iw, ir.height() / ih
-        if self._speed_lines:
-            pen = QPen(QColor("#ffd60a"), 1.2)
-            pen.setStyle(Qt.DashLine)
-            p.setPen(pen)
+        # 标定线：多组时每组两个字母编号（A1/A2、B1/B2…），现场能分清是哪一组
+        pairs = [(g[0], g[1], g[2], g[3]) for g in self._speed_groups]
+        if not pairs and self._speed_lines:
+            pairs = [(self._speed_lines[0], self._speed_lines[1], self._speed_axis, "")]
+        if pairs:
             f0 = QFont(self.font()); f0.setPixelSize(11)
             p.setFont(f0)
-            for i, vv in enumerate(self._speed_lines):
-                if self._speed_axis == "x":
-                    lx = ir.x() + float(vv) * sx
-                    if ir.left() <= lx <= ir.right():
-                        p.drawLine(QPoint(int(lx), int(ir.top())), QPoint(int(lx), int(ir.bottom())))
-                        p.setPen(QColor("#ffd60a"))
-                        p.drawText(QPoint(int(lx) + 4, int(ir.top()) + 14), f"L{i + 1}")
-                else:
-                    ly = ir.y() + float(vv) * sy
-                    if ir.top() <= ly <= ir.bottom():
-                        p.drawLine(QPoint(int(ir.left()), int(ly)), QPoint(int(ir.right()), int(ly)))
-                        p.setPen(QColor("#ffd60a"))
-                        p.drawText(QPoint(int(ir.left()) + 6, int(ly) - 4), f"L{i + 1}")
-                pen2 = QPen(QColor("#ffd60a"), 1.2)
-                pen2.setStyle(Qt.DashLine)
-                p.setPen(pen2)
+            multi = len(pairs) > 1
+            for gi, (gy1, gy2, gaxis, gname) in enumerate(pairs):
+                col = QColor("#ffd60a")
+                tag = f"{chr(65 + gi)}" if multi else ""
+                for k, vv in enumerate((gy1, gy2)):
+                    pen = QPen(col, 1.2)
+                    pen.setStyle(Qt.DashLine)
+                    p.setPen(pen)
+                    lab = f"{tag}{k + 1}" if multi else f"L{k + 1}"
+                    if gaxis == "x":
+                        lx = ir.x() + float(vv) * sx
+                        if ir.left() <= lx <= ir.right():
+                            p.drawLine(QPoint(int(lx), int(ir.top())),
+                                       QPoint(int(lx), int(ir.bottom())))
+                            p.setPen(col)
+                            p.drawText(QPoint(int(lx) + 4, int(ir.top()) + 14), lab)
+                    else:
+                        ly = ir.y() + float(vv) * sy
+                        if ir.top() <= ly <= ir.bottom():
+                            p.drawLine(QPoint(int(ir.left()), int(ly)),
+                                       QPoint(int(ir.right()), int(ly)))
+                            p.setPen(col)
+                            p.drawText(QPoint(int(ir.left()) + 6, int(ly) - 4), lab)
+                    p.setPen(pen)
         _now = time.time()
         for d in self._dets:
             x1, y1, x2, y2 = d.xyxy

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import time
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QTimer, Qt, Signal
@@ -41,6 +42,14 @@ class MonitorPage(QWidget):
         self._prev_cols = 2
         self._sig = None
         self._grid: Optional[QGridLayout] = None
+        # 标定线是否常显（默认不显——路口画面里满屏虚线很碍事，标定完自动显示 20 秒）
+        ui = (engine.cfg.get("ui") or {}) if getattr(engine, "cfg", None) else {}
+        self._show_lines = bool(ui.get("show_speed_lines", False))
+        self._lines_until = 0.0
+        # 单画面自动轮换通道
+        self._rotate = bool(ui.get("rotate", False))
+        self._rotate_sec = max(3, int(ui.get("rotate_sec", 12) or 12))
+        self._rotate_at = 0.0
         # 防火墙状态由一个后台线程刷（netsh 偶尔要几百毫秒到几秒，
         # 放在界面线程里会把视频墙卡住），这里只读缓存结果
         self._fw_txt = ""
@@ -284,6 +293,16 @@ class MonitorPage(QWidget):
             self.cmb_layout.blockSignals(False)
         self.rebuild(force=True)
 
+    def _save_ui_pref(self, key: str, val) -> None:
+        try:
+            from ..config import save_config
+            ui = dict(self.engine.cfg.get("ui") or {})
+            ui[key] = val
+            self.engine.cfg["ui"] = ui
+            save_config(self.engine.cfg)
+        except Exception:
+            pass
+
     def _on_tile_wheel(self, delta: int) -> None:
         """画面上的滚轮：单画面＝切上一路/下一路；分屏＝翻页。"""
         if self._cols == 1:
@@ -334,6 +353,22 @@ class MonitorPage(QWidget):
         a_speed = menu.addAction("测速标定（画两条线）…")
         a_edit = menu.addAction("编辑设备配置…")
         a_copy = menu.addAction("复制通道名称")
+        menu.addSeparator()
+        a_lines = menu.addAction("显示测速标定线")
+        a_lines.setCheckable(True)
+        a_lines.setChecked(bool(self._show_lines))
+        m_rot = menu.addMenu("单画面自动轮换通道")
+        a_rot = m_rot.addAction("启用轮换")
+        a_rot.setCheckable(True)
+        a_rot.setChecked(bool(self._rotate))
+        m_rot.addSeparator()
+        rot_acts = []
+        for sec in (5, 10, 15, 30, 60):
+            aa = m_rot.addAction(f"每 {sec} 秒")
+            aa.setCheckable(True)
+            aa.setChecked(int(self._rotate_sec) == sec)
+            aa.setData(sec)
+            rot_acts.append(aa)
         act = menu.exec(QCursor.pos())
         if act is None:
             return
@@ -347,6 +382,22 @@ class MonitorPage(QWidget):
             self.calibrate_speed(did)
         elif act == a_edit:
             self.edit_device(did)
+        elif act == a_lines:
+            self._show_lines = bool(a_lines.isChecked())
+            if not self._show_lines:
+                self._lines_until = 0.0
+            self._save_ui_pref("show_speed_lines", self._show_lines)
+            self.rebuild(force=True)
+        elif act == a_rot:
+            self._rotate = bool(a_rot.isChecked())
+            self._rotate_at = time.time()
+            self._save_ui_pref("rotate", self._rotate)
+        elif act in rot_acts:
+            self._rotate_sec = int(act.data())
+            self._rotate = True
+            self._rotate_at = time.time()
+            self._save_ui_pref("rotate_sec", self._rotate_sec)
+            self._save_ui_pref("rotate", True)
         elif act == a_copy:
             from PySide6.QtWidgets import QApplication
             QApplication.clipboard().setText(cur)
@@ -366,6 +417,7 @@ class MonitorPage(QWidget):
             v["on"] = 1
             self.engine.store.update_device(did, {"speed_calib": v})
             self.engine.reload_devices()
+            self._lines_until = time.time() + 20.0    # 标定完先把线亮 20 秒，方便核对位置
             self.engine._log(f"{dev.get('name')} 测速已标定：{v['meters']:.0f} 米基线"
                              + (f"，限速 {v['limit']} km/h" if v.get("limit") else ""), "ok")
             self.rebuild(force=True)
@@ -459,12 +511,14 @@ class MonitorPage(QWidget):
                 tile.set_alarm_classes(self.engine.alarm_classes_of(dev))
             except Exception:
                 pass
-            try:                       # 标定过测速的通道把两条线画出来
-                c = self.engine.calib_of(dev)
-                if c.valid:
-                    tile.set_speed_lines(c.y1, c.y2, c.axis)
+            try:                       # 标定线：常显开关，或标定后 20 秒内自动显示
+                import time as _t
+                show = self._show_lines or _t.time() < getattr(self, "_lines_until", 0.0)
+                cs = [c for c in self.engine.calibs_of(dev) if c.valid]
+                if show and cs:
+                    tile.set_speed_groups([(c.y1, c.y2, c.axis, c.name) for c in cs])
                 else:
-                    tile.set_speed_lines()
+                    tile.set_speed_groups([])
             except Exception:
                 pass
             arr = st.frame
@@ -472,6 +526,16 @@ class MonitorPage(QWidget):
                 tile.feed(None, [], st.status, st.fps, st.error)
             else:
                 tile.feed(arr, st.get_dets(), st.status, st.fps, st.error)
+        # 单画面自动轮换（多路时才需要，一路转也没意义）
+        try:
+            import time as _t
+            if self._rotate and self._cols == 1 and len(self._device_order()) > 1:
+                now = _t.time()
+                if now - self._rotate_at >= self._rotate_sec:
+                    self._rotate_at = now
+                    self._cycle_focus(1)
+        except Exception:
+            pass
         s = self.engine.status()
         self.lbl_sum.setText(f"　在线 {s['online']}/{s['total']} 路　·　"
                              f"AI 推理 {s['infer']} 次　·　CPU {s['cpu']:.0f}%")

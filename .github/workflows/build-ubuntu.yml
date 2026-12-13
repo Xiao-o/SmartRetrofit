@@ -108,6 +108,20 @@ jobs:
         # arm64 runner 上没有 CUDA，llama.cpp 只能取 CPU 版
         run: SR_LLAMA_VARIANT=cpu bash .build/build_linux.sh
 
+      # 关键一步：把包里最高的 GLIBC 需求符号打出来。
+      # 这个数字决定了产物能不能在 JetPack 6（Ubuntu 22.04 / glibc 2.35）上跑：
+      #   ≤ 2.35  → 理论上可以直接用（仍建议在板子上验一次）
+      #   ≥ 2.38  → 只能用于 Ubuntu 24.04，Jetson 必须现场打包
+      - name: 检查包内 GLIBC 需求
+        run: |
+          MAXGLIBC=$(find dist_linux -type f \( -name 'SmartRetrofit' -o -name '*.so' -o -name '*.so.*' \) -print0 \
+            | xargs -0 -r -n1 readelf -V 2>/dev/null \
+            | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
+          echo "包内最高 GLIBC 需求：${MAXGLIBC:-未知}"
+          echo "本机 glibc：$(ldd --version | head -1)"
+          echo "LLAMA 后端：$(ls dist_linux/SmartRetrofit/models/vlm/bin 2>/dev/null | tr '\n' ' ')"
+          echo "模型：$(ls dist_linux/SmartRetrofit/models 2>/dev/null | tr '\n' ' ')"
+
       - uses: actions/upload-artifact@v4
         with:
           name: SmartRetrofit-ubuntu-arm64

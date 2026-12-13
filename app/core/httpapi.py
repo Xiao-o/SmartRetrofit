@@ -35,6 +35,11 @@ class ApiServer:
         if self._srv:
             return True
         eng = self.engine
+        try:
+            from .webui import hook_logs
+            hook_logs(eng)          # 网页端「触发日志」要能看到运行日志
+        except Exception:
+            pass
 
         class Handler(BaseHTTPRequestHandler):
             server_version = "CamSys/1.0"
@@ -165,7 +170,21 @@ class ApiServer:
                 u = urlparse(self.path)
                 qs = parse_qs(u.query)
                 p = u.path
-                if p in ("/", "/index.html"):
+                # 网页工作台（app/core/webui.py）：静态页面 + 网页专用接口。
+                # 命中就直接返回，没命中交回下面的老分支，老接口行为完全不变。
+                try:
+                    from .webui import route as _web
+                    r = _web(eng, "GET", p, qs, {})
+                    if r is not None:
+                        self._send(*r)
+                        return
+                except Exception as e:
+                    self._json({"ok": False, "error": f"web: {e}"}, 500)
+                    return
+                if p in ("/api/help",):
+                    self._send(200, _INDEX.encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                if p in ("/index.html",):
                     self._send(200, _INDEX.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if p == "/api/health":
@@ -265,6 +284,15 @@ class ApiServer:
                     body = json.loads(self.rfile.read(ln).decode("utf-8") or "{}") if ln else {}
                 except Exception:
                     body = {}
+                try:
+                    from .webui import route as _web
+                    r = _web(eng, "POST", p, parse_qs(urlparse(self.path).query), body)
+                    if r is not None:
+                        self._send(*r)
+                        return
+                except Exception as e:
+                    self._json({"ok": False, "error": f"web: {e}"}, 500)
+                    return
                 m = re.match(r"^/api/events/(\d+)/ack$", p)
                 if m:
                     eng.store.ack_event(int(m.group(1)), body.get("by") or "web")
@@ -317,7 +345,8 @@ class ApiServer:
         self._stop = threading.Event()
         self._th = threading.Thread(target=self._loop, daemon=True, name="http")
         self._th.start()
-        eng._log(f"HTTP/视频服务已启动：{self.host}:{self.port}", "info")
+        eng._log(f"HTTP/视频服务已启动：{self.host}:{self.port}　"
+                 f"网页工作台 http://{eng._local_ip}:{self.port}/", "info")
         return True
 
     def _loop(self) -> None:

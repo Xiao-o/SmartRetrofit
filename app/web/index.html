@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>老旧监控智能化改造平台 · 网页工作台</title>
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+
+<!-- ============================ 侧栏 ============================ -->
+<aside class="side">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" class="logo" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="27" height="27" rx="7" fill="none" stroke="#2f9bff" stroke-width="1.8"/>
+      <circle cx="16" cy="16" r="7.2" fill="none" stroke="#2f9bff" stroke-width="1.8" opacity=".55"/>
+      <circle cx="16" cy="16" r="2.6" fill="#2f9bff"/>
+      <path d="M16 6.5v3M16 22.5v3M6.5 16h3M22.5 16h3" stroke="#2f9bff" stroke-width="1.6" stroke-linecap="round"/>
+    </svg>
+    <div class="brand-txt">
+      <b>老旧监控智能化改造平台</b>
+      <span id="brandSub">网页工作台 v—</span>
+    </div>
+  </div>
+
+  <nav id="nav">
+    <a data-page="monitor" class="on">
+      <svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 20.5h8M12 17v3.5"/></svg>
+      <span>实时监控</span><i class="dot" hidden></i>
+    </a>
+    <a data-page="ai">
+      <svg viewBox="0 0 24 24"><path d="M12 3.2l2.1 4.4 4.8.6-3.5 3.3.9 4.7L12 14.1 7.7 16.2l.9-4.7L5.1 8.2l4.8-.6z"/><path d="M18.5 17.5l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7z"/></svg>
+      <span>AI 值班员</span><i class="dot" hidden></i>
+    </a>
+    <a data-page="ask">
+      <svg viewBox="0 0 24 24"><path d="M4 5.5h16v10.8H9.4L5 20V16.3H4z"/><path d="M8.6 10.4h6.8M8.6 13h4.2"/></svg>
+      <span>智能问答</span><i class="dot" hidden></i>
+    </a>
+    <a data-page="devices">
+      <svg viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="13.5" height="11" rx="2"/><path d="M16 11l5-2.6v7.2L16 13z"/></svg>
+      <span>设备管理</span><i class="dot" hidden></i>
+    </a>
+    <a data-page="rules">
+      <svg viewBox="0 0 24 24"><path d="M12 3.2l7 3v6c0 4.2-2.9 7.4-7 8.6-4.1-1.2-7-4.4-7-8.6v-6z"/><path d="M8.8 11.9l2.3 2.3 4.2-4.4"/></svg>
+      <span>规则策略</span><i class="dot" hidden></i>
+    </a>
+    <a data-page="events">
+      <svg viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0111 0v5.5l1.6 1.6H4.9z"/><path d="M9.8 20.4a2.4 2.4 0 004.4 0"/></svg>
+      <span>事件中心</span><i class="dot" id="navEventDot" hidden></i>
+    </a>
+    <a data-page="triggerlog">
+      <svg viewBox="0 0 24 24"><path d="M4.5 6h15M4.5 12h15M4.5 18h9"/><circle cx="19" cy="18" r="2"/></svg>
+      <span>触发日志</span><i class="dot" hidden></i>
+    </a>
+    <a data-page="settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M4.7 7.6l2.2 1.3M17.1 15.1l2.2 1.3M4.7 16.4l2.2-1.3M17.1 8.9l2.2-1.3"/></svg>
+      <span>系统设置</span><i class="dot" hidden></i>
+    </a>
+  </nav>
+
+  <div class="side-foot">
+    <div class="sf-row"><span>服务地址</span><b id="sfApi">—</b></div>
+    <div class="sf-row"><span>运行状态</span><b id="sfState">—</b></div>
+    <div class="sf-tip">网页与桌面端共用同一套识别与告警，改动即时生效。</div>
+  </div>
+</aside>
+
+<!-- ============================ 主区 ============================ -->
+<main class="main">
+  <header class="top">
+    <div class="top-l">
+      <h1 id="pgTitle">实时监控</h1>
+      <p id="pgDesc">—</p>
+    </div>
+    <div class="top-r">
+      <div class="pill" title="在线通道 / 总通道">
+        <i class="led ok" id="ledOnline"></i><span id="tOnline">0 / 0</span>
+      </div>
+      <div class="pill" title="今日事件">
+        <i class="led warn"></i><span id="tEvents">0</span><em>今日</em>
+      </div>
+      <div class="pill"><em>CPU</em><span id="tCpu">—</span></div>
+      <div class="pill" id="pillIp"><em>IP</em><span id="tIp">—</span></div>
+      <button class="btn alarm" id="btnTestAlarm">测试报警</button>
+      <button class="btn ghost icon" id="btnFull" title="全屏">
+        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ---------------- 实时监控 ---------------- -->
+  <section class="page on" id="pg-monitor">
+    <div class="bar">
+      <div class="seg" id="segLayout">
+        <button data-v="1">1 × 1</button>
+        <button data-v="4" class="on">2 × 2</button>
+        <button data-v="9">3 × 3</button>
+      </div>
+      <div class="pager">
+        <button class="btn ghost" id="pgPrev" title="上一页">◀</button>
+        <span id="pgNum">1/1</span>
+        <button class="btn ghost" id="pgNext" title="下一页">▶</button>
+      </div>
+      <label class="chk"><input type="checkbox" id="ckBoxes" checked><span>显示识别框</span></label>
+      <span class="grow"></span>
+      <span class="hint" id="monHint">点击画面放大，再点一次还原 · 滚轮翻页</span>
+    </div>
+    <div class="wall" id="wall"></div>
+    <div class="wall-foot">
+      <span id="wallFootL">—</span>
+      <span class="grow"></span>
+      <span id="wallFootR">画面由本机解码后转发，浏览器不直连摄像头</span>
+    </div>
+  </section>
+
+  <!-- ---------------- AI 值班员 ---------------- -->
+  <section class="page" id="pg-ai">
+    <div class="grid2">
+      <div class="card">
+        <div class="card-h"><b>AI 视觉分析</b><span class="tag" id="aiTag">—</span></div>
+        <div class="kv" id="aiKv"></div>
+        <div class="card-f">
+          <button class="btn primary" id="btnAiStart">启动 AI</button>
+          <button class="btn ghost" id="btnAiStop">停止</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>最近分析结论</b><span class="sub">按时间倒序</span></div>
+        <div class="list" id="aiList"><div class="empty">暂无 AI 分析记录</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ---------------- 智能问答 ---------------- -->
+  <section class="page" id="pg-ask">
+    <div class="card ask-card">
+      <div class="ask-row">
+        <input id="askInput" placeholder="问点什么，例如：今天下午门口有多少人经过？有没有违停？">
+        <button class="btn primary" id="btnAsk">提问</button>
+      </div>
+      <div class="chips" id="askChips"></div>
+      <label class="chk"><input type="checkbox" id="ckLlm" checked><span>用大模型润色答案（关闭则只给统计直答，更快）</span></label>
+    </div>
+    <div class="card" id="askOut" hidden>
+      <div class="card-h"><b>回答</b><span class="sub" id="askMeta"></span></div>
+      <div class="answer" id="askAnswer"></div>
+      <div class="facts" id="askFacts"></div>
+    </div>
+  </section>
+
+  <!-- ---------------- 设备管理 ---------------- -->
+  <section class="page" id="pg-devices">
+    <div class="bar">
+      <button class="btn primary" id="btnAddDev">+ 新增通道</button>
+      <span class="sub" id="devSum">—</span>
+      <span class="grow"></span>
+      <button class="btn ghost" id="btnReloadDev">刷新</button>
+    </div>
+    <div class="card table-wrap">
+      <table class="tb" id="tbDevices">
+        <thead><tr>
+          <th style="width:76px">状态</th><th>通道名称</th><th style="width:150px">地址</th>
+          <th>播放地址</th><th style="width:110px">分组</th><th style="width:150px">报警类别</th>
+          <th style="width:96px">检测</th><th style="width:132px">操作</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ---------------- 规则策略 ---------------- -->
+  <section class="page" id="pg-rules">
+    <div class="bar">
+      <span class="sub" id="ruleSum">—</span>
+      <span class="grow"></span>
+      <span class="hint">网页端可启停规则；新增与详细编辑请在桌面端「规则策略」完成</span>
+    </div>
+    <div class="card table-wrap">
+      <table class="tb" id="tbRules">
+        <thead><tr>
+          <th style="width:64px">启用</th><th>规则名称</th><th style="width:130px">通道</th>
+          <th style="width:150px">目标类别</th><th style="width:76px">等级</th>
+          <th style="width:76px">置信度</th><th style="width:76px">冷却</th>
+          <th style="width:170px">生效时间</th><th>备注</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ---------------- 事件中心 ---------------- -->
+  <section class="page" id="pg-events">
+    <div class="bar">
+      <div class="seg" id="segSev">
+        <button data-v="" class="on">全部</button>
+        <button data-v="critical">紧急</button>
+        <button data-v="warning">重要</button>
+        <button data-v="info">一般</button>
+      </div>
+      <input class="search" id="evSearch" placeholder="搜索通道 / 目标 / 规则">
+      <label class="chk"><input type="checkbox" id="ckUnack"><span>只看未确认</span></label>
+      <span class="grow"></span>
+      <button class="btn ghost" id="btnEvRefresh">刷新</button>
+    </div>
+    <div class="card table-wrap">
+      <table class="tb" id="tbEvents">
+        <thead><tr>
+          <th style="width:92px">抓图</th><th style="width:74px">等级</th><th style="width:122px">时间</th>
+          <th style="width:120px">通道</th><th>规则</th><th style="width:110px">目标</th>
+          <th style="width:80px">置信度</th><th style="width:88px">状态</th><th style="width:120px">操作</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="more"><button class="btn ghost" id="btnEvMore">加载更多</button></div>
+    </div>
+  </section>
+
+  <!-- ---------------- 触发日志 ---------------- -->
+  <section class="page" id="pg-triggerlog">
+    <div class="bar">
+      <div class="seg" id="segLog">
+        <button data-v="push" class="on">推送明细</button>
+        <button data-v="run">运行日志</button>
+      </div>
+      <span class="grow"></span>
+      <button class="btn ghost" id="btnLogRefresh">刷新</button>
+    </div>
+    <div class="card table-wrap" id="wrapPush">
+      <table class="tb" id="tbPush">
+        <thead><tr>
+          <th style="width:96px">时间</th><th style="width:74px">等级</th><th style="width:120px">通道</th>
+          <th>推送主题</th><th style="width:100px">结果</th><th>失败原因</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="card console" id="wrapRun" hidden>
+      <div id="runLog"></div>
+    </div>
+  </section>
+
+  <!-- ---------------- 系统设置 ---------------- -->
+  <section class="page" id="pg-settings">
+    <div class="setgrid" id="setGrid"></div>
+    <div class="bar save-bar">
+      <span class="hint" id="setHint">修改后点保存，立即生效；标灰的项需在桌面端修改</span>
+      <span class="grow"></span>
+      <button class="btn ghost" id="btnSetReset">还原</button>
+      <button class="btn primary" id="btnSetSave">保存设置</button>
+    </div>
+  </section>
+</main>
+
+<!-- ============================ 抽屉 / 弹窗 ============================ -->
+<div class="drawer-mask" id="drawerMask" hidden></div>
+<aside class="drawer" id="drawer" hidden>
+  <div class="drawer-h"><b id="dwTitle">事件详情</b><button class="btn ghost icon" id="dwClose">✕</button></div>
+  <div class="drawer-b" id="dwBody"></div>
+</aside>
+
+<div class="modal-mask" id="modalMask" hidden>
+  <div class="modal">
+    <div class="modal-h"><b id="mdTitle">新增通道</b><button class="btn ghost icon" id="mdClose">✕</button></div>
+    <div class="modal-b" id="mdBody"></div>
+    <div class="modal-f">
+      <button class="btn ghost" id="mdCancel">取消</button>
+      <button class="btn primary" id="mdOk">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="viewer" id="viewer" hidden><img id="viewerImg" alt=""></div>
+<div class="toasts" id="toasts"></div>
+
+<script src="/web/app.js"></script>
+</body>
+</html>

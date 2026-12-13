@@ -141,7 +141,7 @@ DB_PATH = DATA_DIR / "camsys.db"
 CFG_PATH = DATA_DIR / "config.json"
 
 APP_NAME = "老旧监控智能化改造平台"
-APP_VER = "1.8.9"
+APP_VER = "1.9.0"
 
 VLM_DIR_NAME = "vlm"
 

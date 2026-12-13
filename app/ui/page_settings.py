@@ -130,7 +130,7 @@ class SettingsPage(QWidget):
         v2 = QVBoxLayout(g2)
         self.lbl_topic = QTextEdit()
         self.lbl_topic.setReadOnly(True)
-        self.lbl_topic.setFixedHeight(132)
+        self.lbl_topic.setFixedHeight(148)
         self.lbl_topic.setStyleSheet(f"background:{C['panel2']};border:1px solid {C['border']};"
                                      f"border-radius:6px;font-family:Consolas,monospace;font-size:12px;")
         v2.addWidget(self.lbl_topic)
@@ -669,6 +669,7 @@ class SettingsPage(QWidget):
         host = "本机内置服务" if m.get("embedded", True) else m.get("host", "127.0.0.1")
         txt = (f"MQTT   {host}:{m.get('port',1883)}   （手机填 {ip}）\n"
                f"接口   http://{ip}:{port}\n"
+               f"网页   http://{ip}:{port}/      ← 浏览器打开即网页工作台\n"
                f"广播   {p}/{s}/event/critical\n"
                f"角色   {p}/{s}/event/critical/security\n"
                f"轻量   {p}/{s}/alarm/critical\n"
